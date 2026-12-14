@@ -142,6 +142,11 @@ int gb_message_text(int age, char *out, int cap);
 
 /*! @brief ゲームが始まっているか（`character_generated`）。守るものの有無の判定に使う。 */
 int gb_character_generated(void);
+/*!
+ * @brief 「=」のオプションを環境全体で持つ（2026-12-14）。`capture_frame` がフレームごとに呼ぶ。
+ * @details 共通のファイルは `lib/user/hd2d-options.txt`。誕生時とチートのオプションは対象外。実装は `gb_shim.c` の末尾。
+ */
+void gb_sync_global_options(void);
 
 /* ================================================================ 画面の状態（P3） */
 
@@ -335,6 +340,12 @@ int gb_read_map(int x0, int y0, int w, int h, gb_map_cell *out, int cap);
 #define GB_MM_MONSTER 6
 #define GB_MM_PLAYER 7
 #define GB_MM_MOUNTAIN 8 /*!< `FF_MOUNTAIN`（102）。壁だが山（町の読み方が使う） */
+#define GB_MM_WATER 9 /*!< 水（深浅は分けない）（2026-12-14。決めたこと「統合版で広域マップのあるコアは同じ仕様にして」——変愚と同じく水・森・溶岩・町を分け、広域マップでは地面を草の色で送る） */
+#define GB_MM_TREE 10 /*!< 木 */
+#define GB_MM_GRASS 11 /*!< 広域マップの地面 */
+#define GB_MM_LAVA 12 /*!< 溶岩 */
+#define GB_MM_SNOW 13 /*!< 雪 */
+#define GB_MM_TOWN 14 /*!< 広域マップの町 */
 /*! @} */
 
 /*!

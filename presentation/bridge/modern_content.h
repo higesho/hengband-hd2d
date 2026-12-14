@@ -993,6 +993,9 @@ inline void modern_document_controls(const GameFrame &frame,const ModernDocument
     for(const auto &choice:frame.menu_choices)if(choice.line_index>=0&&choice.line_index<int(frame.menu_term_lines.size())&&choice.key) {
         const auto &line=frame.menu_term_lines[choice.line_index];
         if(line.source_row<frame.menu_term_lines.back().source_row-2)continue;
+        // Frox の文書は案内の行（footer）より上が本文。本文の「c) } 射撃 : スリング」がページの下端に来ると選択肢に拾われ、
+        // 「C」の左の欄に項目として出ていた（2026-12-14）。案内の行より上は拾わない。
+        if((profile=="frox"||doc.frox)&&doc.footer>=0&&choice.line_index<doc.footer)continue;
         auto label=choice.label_utf8;
         if(label.empty())label=line.text_utf8.substr(std::clamp(choice.span_begin,0,int(line.text_utf8.size())),std::clamp(choice.span_len,0,int(line.text_utf8.size())-std::clamp(choice.span_begin,0,int(line.text_utf8.size()))));
         modern_add_action(w,choice.key,modern_choice_label(label));
@@ -1417,6 +1420,36 @@ inline void modern_genso_bonus_allocation(const GameFrame &frame,ModernWindow &w
 // has moved the native cursor with '8'/'2' (slot = mirror line).  The stat
 // roller (roller_command()) paints the same sheet without the cost column; its
 // choices come from the adapter, so only the sheet is laid out again there.
+/*
+ * 「名前 : 値 (識別名)」の行が並ぶオプションの一覧（Angband 4.2 の「=」の各ページ。ui-options.c の option_toggle_display）。
+ * 2026-12-14: 選択肢の窓の左の幅を 36% にそろえた（決めたこと「枠の比率をある程度固定して左をせまめに」）ら、
+ * 値と識別名まで左の行に入っていたこの一覧だけ字が切れ、右の枠は見出しだけで空いていた。
+ * 左の行は名前だけにし、右に「名前: 値」の一覧を出す（変愚・Frox のオプションの窓と同じ形）。
+ * 行の全部がこの形のときだけ動く（3 行未満や、形の違う行が 1 つでも混じる一覧は触らない）。
+ */
+inline void modern_name_value_option_rows(ModernWindow &w) {
+    if(w.kind!="dialog"||w.stage!="choices"||w.rows.size()<3)return;
+    struct Parsed {std::string name,value;};
+    std::vector<Parsed> parsed;
+    for(const auto &row:w.rows) {
+        const auto colon=row.label.find(" : ");if(colon==std::string::npos||colon==0)return;
+        auto rest=row.label.substr(colon+3);const auto paren=rest.rfind(" (");
+        if(paren==std::string::npos)return;
+        const auto id=rest.substr(paren+2,rest.back()==')'?rest.size()-paren-3:std::string::npos);
+        if(id.empty()||id.find_first_not_of("abcdefghijklmnopqrstuvwxyz_0123456789")!=std::string::npos)return;
+        parsed.push_back({modern_trim(row.label.substr(0,colon)),modern_trim(rest.substr(0,paren))});
+        if(parsed.back().name.empty()||parsed.back().value.empty())return;
+    }
+    // 1 行に 1 項目（変愚の modern_boolean_settings と同じく、項目ごとに fields のまとまりを分ける。1 つにまとめると 2 列に流れる）。
+    std::vector<ModernBlock> content;
+    for(auto &old:w.content)if(old.kind=="heading")content.push_back(std::move(old));
+    for(size_t i=0;i<w.rows.size();++i) {
+        auto &row=w.rows[i];row.label=parsed[i].name;
+        for(auto &action:row.actions)if(action.id=="choice")action.label=row.label;
+        ModernBlock block;block.kind="fields";block.cells.push_back({parsed[i].name,parsed[i].value,int(i)==w.cursor});content.push_back(std::move(block));
+    }
+    w.content=std::move(content);
+}
 inline void modern_angband_point_based(const GameFrame &frame,ModernWindow &w,const std::string &source) {
     if(!frame.pre_game_menu)return;
     const bool points=w.stage=="cursor"&&(source.find("[up/down to move, left/right to modify, 'r' to reset, 'Enter' to accept]")!=std::string::npos
@@ -1909,7 +1942,46 @@ inline void modern_frox_world_map_controls(const GameFrame &frame,ModernWindow &
     modern_add_action(w,'*',w.language=="ja"?reinterpret_cast<const char*>(u8"周囲を見る"):"Look around");
 }
 
-inline bool modern_character_sheet_content(const GameFrame &frame,ModernWindow &w) {
+inline bool modern_character_sheet_content(const GameFrame &frame,ModernWindow &w,const std::string &profile="") {
+    /*
+     * 誕生時の能力値の画面（2026-12-14。決めたこと「キャラクター作成時のステータス表示もCと同じく崩れてるので直して」）。
+     * 原作は「C」と同じ display_player で表を描き、23 行目に案内を出す（変愚なら birth/birth-wizard.cpp の
+     * 「['r' 次の数値, …, Enter この数値に決定]」と「[ 'Q' 中断, 'S' 初めから, Enter ゲーム開始 ]」）。
+     * この画面では題・左の選択肢・操作はそのまま残し、右の本文だけを桁の位置どおりの行に置き換える。
+     * 生い立ちの書き換えの画面（「(キャラクターの生い立ち - 編集モード)」の行）も同じ表なので含める。
+     * 窓の段（choices・detail）では見分けない（幻想蛮怒のボーナスポイントの後の画面は detail で来る）。
+     * 案内の行（22 行目から下）と 0 行目（問いの行）は本文に入れない。
+     */
+    const bool birth_sheet=modern_birth_screen(frame)
+        &&std::any_of(frame.menu_term_lines.begin(),frame.menu_term_lines.end(),[](const auto &line){
+            const auto &text=line.text_utf8;
+            // 生い立ちの書き換え（birth.c の edit_history）も同じ表を出す。案内は 23 行目ではなく表の中の 1 行。
+            if((text.find(reinterpret_cast<const char*>(u8"生い立ち"))!=std::string::npos&&text.find(reinterpret_cast<const char*>(u8"編集モード"))!=std::string::npos)
+                ||(text.find("Background")!=std::string::npos&&text.find("Edit Mode")!=std::string::npos))return true;
+            if(line.source_row!=23||text.find("Enter")==std::string::npos)return false;
+            return text.find("'r'")!=std::string::npos||(text.find("'Q'")!=std::string::npos&&text.find("'S'")!=std::string::npos);
+        });
+    /*
+     * Sil-Q の人物表（「@」。cmd4.c の do_cmd_character_sheet。2026-12-14）。窓は選択肢つき（n 冒険の記録・c 名前・s 保存・
+     * a 能力・i 技能）で届き、右の本文が 1 つの段落に詰まっていた。誕生時と同じく題と選択肢を残し、本文だけを桁どおりにする。
+     * 23 行目は案内の行なので本文に入れない。
+     */
+    const bool sil_sheet=!birth_sheet&&profile=="sil"&&!frame.pre_game_menu
+        &&std::all_of(std::begin("ncsai"),std::end("ncsai")-1,[&](char key){
+            return std::any_of(frame.menu_choices.begin(),frame.menu_choices.end(),[&](const auto &choice){return choice.key==key;});
+        })
+        &&std::any_of(frame.menu_term_lines.begin(),frame.menu_term_lines.end(),[](const auto &line){
+            return line.source_row==2&&(line.text_utf8.find("Age")!=std::string::npos||line.text_utf8.find(reinterpret_cast<const char*>(u8"年齢"))!=std::string::npos);
+        });
+    if(sil_sheet) {
+        // アダプタ（silq/adapter/sq_menu.cpp）は各選択肢の説明に人物表の字を丸ごと入れている。画面は選んだ行の説明があれば
+        // 本文より先にそれを段落で描くので、説明を外して下の桁どおりの本文を描かせる。
+        for(auto &row:w.rows)row.description.clear();
+    } else if(birth_sheet) {
+        int fields=0;
+        for(const auto &block:w.content)if(block.kind=="fields")fields+=int(block.cells.size());
+        if(fields<12)return false;
+    } else {
     if(frame.pre_game_menu||w.kind!="dialog"||w.stage!="detail")return false;
     const auto has_action=[&](int key){return std::any_of(w.actions.begin(),w.actions.end(),[&](const auto &action){return action.key==key;});};
     const bool named_sheet=w.title.find("Character Sheet")!=std::string::npos
@@ -1932,6 +2004,127 @@ inline bool modern_character_sheet_content(const GameFrame &frame,ModernWindow &
     if(fields<12)return false;
     w.content_type="character";
     w.title=w.language=="ja"?reinterpret_cast<const char*>(u8"キャラクター情報"):"Character information";
+    }
+    /*
+     * 2026-12-14: 本文は原作の行を桁の位置ごと渡す（決めたこと「ステータス表示の段組みが崩れて見辛い。綺麗に整列させて」）。
+     * 原作は 80 桁の決まった桁へ字を置いて描く（変愚なら view/display-util.cpp の disp_player_lines の表。
+     * 1・29・53 桁目に 3 列）。それを空白とコロンで「項目: 値」のセルへ切り直して流し込むと、
+     * 「属性」と「中立」、「ＨＰ」と「48/」と「48」が別のセルへ割れ、列もずれていた。
+     * ここでは行を語（空白で区切った字の並び）に分け、語ごとに**原作の桁**と色を持たせる。
+     * 画面側（ModernStoreUi::draw_content の term_row）は語を「桁 × 半角の幅」の位置へ置くので、
+     * フォントの字送りに関係なく原作どおりに縦がそろう。
+     * セル（cells）の label は "桁,色"（色は Term の色番号 0〜15）。text は語そのもの。block.title は Term の行番号。
+     * 最下行の「'c'で名前変更…ESCで終了」は窓の操作（c・f・h）として出ているので本文から外す。
+     *
+     * **原作の UTF-8 版のずれを置き直す。** 原作は次の欄の桁を「見出しのバイト数」で決める
+     * （display-util.cpp の display_player_one_line の `col + head_len`・display-characteristic.cpp の
+     * `col += header.length() + 1`）。SJIS なら全角 1 字＝2 バイト＝2 桁で合うが、UTF-8 では
+     * 全角 1 字＝3 バイトなので、見出しの全角の字の数だけ値が右へずれる（「打撃命中」の値の列が
+     * 1〜2 桁ばらつく・「プレイ時間」の値が「赤外線視力」にくっつく・耐性の表の「.」の列が
+     * 「abcdefghijkl@」の下からずれる）。原作には手を入れず、ここで SJIS のときと同じ桁へ置き直す。
+     * 置き直すのは**観測した桁が UTF-8 のずれ方とぴったり一致したときだけ**（SJIS のコア・
+     * 別の配置の画面では一致しないので何も動かない）。
+     */
+    struct GridWord {int col,width,bytes,color;std::string text;};
+    const auto width_of=[](const std::string &t){return modern_byte_column(t,t.size());};
+    std::vector<std::pair<int,std::vector<GridWord>>> rows;
+    for(const auto &line:frame.menu_term_lines) {
+        const auto &s=line.text_utf8;
+        if(s.find("'c'")!=std::string::npos&&s.find("'f'")!=std::string::npos&&s.find("'h'")!=std::string::npos)continue;
+        if(birth_sheet&&(line.source_row<1||line.source_row>=22))continue;
+        if(sil_sheet&&line.source_row>=23)continue;
+        const auto color_at=[&](size_t at){
+            for(const auto &span:line.color_spans)if(int(at)>=span.begin&&int(at)<span.begin+span.len)return int(span.color&15);
+            return int(line.color&15);
+        };
+        std::vector<GridWord> words;
+        for(size_t at=0;at<s.size()&&words.size()<128;) {
+            if(s[at]==' '){++at;continue;}
+            // 語の切れ目は空白と色の変わり目（「ＨＰ」の白と値の緑を分ける）。
+            const int color=color_at(at);size_t end=at;
+            while(end<s.size()&&s[end]!=' '&&color_at(end)==color) {
+                const unsigned char c=s[end];end+=c<0x80?1:((c&0xe0)==0xc0?2:((c&0xf0)==0xe0?3:4));
+            }
+            end=std::min(end,s.size());
+            auto text=s.substr(at,end-at);
+            words.push_back({modern_byte_column(s,at),width_of(text),int(text.size()),color,std::move(text)});
+            at=end;
+        }
+        if(!words.empty())rows.emplace_back(line.source_row,std::move(words));
+    }
+    const auto span_bytes=[](const std::vector<GridWord> &words,size_t first,size_t last) {
+        // first〜last-1 の語を、間の空白も含めて 1 本の字列と見たときのバイト数と桁数。
+        int widths=0,bytes=0;for(size_t i=first;i<last;++i){widths+=words[i].width;bytes+=words[i].bytes;}
+        const int columns=words[last-1].col+words[last-1].width-words[first].col;
+        return std::pair<int,int>{bytes+columns-widths,columns};
+    };
+    // (1) は変愚の表（display-util.cpp）の桁に合わせる置き直しなので、Sil-Q の人物表（files.c の display_player。桁は原作が直に決める）には当てない。
+    if(w.language=="ja"&&!sil_sheet) {
+        /*
+         * (1) 1 行の欄（display_player_one_line）。表は display-util.cpp の disp_player_lines の
+         * 桁・長さ（len が負なら見出しの直後、正なら col+len で右へそろえる）。
+         */
+        struct Entry {int first,last,col,len;};
+        static constexpr Entry entries[]={{1,1,26,-1},{3,7,1,-1},{3,7,29,21},{10,20,1,25},{10,20,29,21},{10,20,53,-1}};
+        for(auto &[row,words]:rows)for(const auto &e:entries) {
+            if(row<e.first||row>e.last)continue;
+            int limit=INT_MAX;for(const auto &o:entries)if(row>=o.first&&row<=o.last&&o.col>e.col)limit=std::min(limit,o.col);
+            size_t h=0;while(h<words.size()&&words[h].col<e.col)++h;
+            if(h==words.size()||words[h].col!=e.col)continue;
+            size_t v=h;
+            if(e.len<0) {
+                while(v<words.size()&&words[v].col<limit&&words[v].text.back()!=':')++v;
+                if(v==words.size()||words[v].col>=limit)continue;
+                ++v;
+            } else while(v<words.size()&&words[v].col<limit&&words[v].color==1)++v;
+            if(v==h||v>=words.size()||words[v].col>=limit)continue;
+            size_t end=v;while(end<words.size()&&words[end].col<limit)++end;
+            const auto [hb,hc]=span_bytes(words,h,v);const auto [vb,vc]=span_bytes(words,v,end);
+            if(hb<=hc)continue; // 見出しに全角が無ければずれない
+            const int start=words[v].col;int target=start;
+            if(e.len<0) {
+                const int lead=start-(e.col+hb);
+                if(lead<0||lead>2)continue;
+                target=e.col+hc+std::max(lead,1); // 「:」の後ろは 1 桁空ける（SJIS の原作は詰めて書く欄がある）
+            } else {
+                const bool fits=start==e.col+e.len-vb&&e.len-hb-vb>=0,overflow=start==e.col+hb;
+                if(!fits&&!overflow)continue;
+                target=e.len-hc-vc>=0?e.col+e.len-vc:e.col+hc;
+            }
+            for(size_t i=v;i<end;++i)words[i].col+=target-start;
+        }
+    }
+    {
+        /*
+         * (2) 耐性・能力の表（display-characteristic.cpp）。「.」「+」「*」「#」「-」「v」の並びを、
+         * 上にある同じ長さの「abcdefghijkl@」（装備の欄の字）の桁へそろえる。右端の欄は 80 桁で切られて
+         * 短くなることがあるので、4 字までの不足は同じ表と見なす。
+         */
+        struct Header {int row,col,width;};
+        std::vector<Header> headers;
+        const auto mark=[](const std::string &t){return !t.empty()&&t.find_first_not_of(".+*#-v")==std::string::npos;};
+        for(auto &[row,words]:rows) {
+            for(const auto &word:words)if(word.text.size()>=4&&word.text.back()=='@'&&word.text.find_first_not_of("abcdefghijklmnopqrstuvwxyz",0)==word.text.size()-1)
+                headers.push_back({row,word.col,word.width});
+            for(size_t i=0;i<words.size();) {
+                if(!mark(words[i].text)){++i;continue;}
+                size_t j=i+1;while(j<words.size()&&mark(words[j].text)&&words[j].col==words[j-1].col+words[j-1].width)++j;
+                const int start=words[i].col,width=words[j-1].col+words[j-1].width-start;
+                const Header *best=nullptr;
+                for(const auto &header:headers)if(header.row<row&&width>=header.width-4&&width<=header.width+1&&std::abs(header.col-start)<=6
+                    &&(!best||header.row>best->row||(header.row==best->row&&std::abs(header.col-start)<std::abs(best->col-start))))best=&header;
+                if(best&&best->col<start)for(size_t k=i;k<j;++k)words[k].col+=best->col-start;
+                i=j;
+            }
+        }
+    }
+    std::vector<ModernBlock> grid;
+    for(auto &[row,words]:rows) {
+        ModernBlock block;block.kind="term_row";block.title=std::to_string(row);
+        for(auto &word:words)block.cells.push_back({std::to_string(word.col)+","+std::to_string(word.color),std::move(word.text),false});
+        grid.push_back(std::move(block));
+    }
+    if(!grid.empty())w.content=std::move(grid);
     return true;
 }
 
@@ -2470,6 +2663,7 @@ inline void interpret_modern_content(const GameFrame &frame,ModernWindow &w,cons
     modern_genso_bonus_allocation(frame,w,original_body,profile);
     modern_sil_allocation(frame,w,original_body,profile);
     modern_angband_point_based(frame,w,original_body);
+    modern_name_value_option_rows(w);
     modern_frox_stats(frame,w,original_body,profile);
     modern_frox_birth_order(w,profile);
     modern_frox_birth_summary(frame,w,original_body,profile);
@@ -2478,7 +2672,7 @@ inline void interpret_modern_content(const GameFrame &frame,ModernWindow &w,cons
     if(w.title.starts_with("=== ")&&w.title.ends_with(" ==="))w.title=modern_trim(w.title.substr(4,w.title.size()-8));
     if(!document.active)w.content.erase(std::remove_if(w.content.begin(),w.content.end(),[&](const auto &block){return block.kind=="heading"&&block.cells.size()==1&&block.cells.front().text==w.title;}),w.content.end());
     modern_save_content(frame,w,original_body);
-    (void)modern_character_sheet_content(frame,w);
+    (void)modern_character_sheet_content(frame,w,profile);
     if(report_lines&&w.content.empty()){ModernBlock empty;empty.kind="paragraph";empty.cells.push_back({"",w.language=="ja"?reinterpret_cast<const char*>(u8"該当する項目はありません。"):"There are no matching entries.",false});w.content.push_back(std::move(empty));}
     if(document.active){
         if(!document_modal&&!document.caption.empty())w.title=document.caption;

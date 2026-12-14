@@ -727,6 +727,7 @@ GameFrame capture_frame(std::uint64_t frame_id, const char *core_name)
      */
     if (player_visible) g_hero_seen = true;
     if (!g_game_over && game_over_screen_text()) g_game_over = true;
+    rl_sync_global_options((g_hero_seen && !g_game_over) ? 1 : 0); // 「o」のオプションを環境全体で持つ（2026-12-14。rl_inventory.c）
     frame.menu_open = !player_visible;
     frame.pre_game_menu = frame.menu_open && (!g_hero_seen || g_game_over);
     frame.game_over = frame.menu_open && g_game_over;

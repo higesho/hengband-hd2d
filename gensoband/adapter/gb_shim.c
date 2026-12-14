@@ -1938,7 +1938,10 @@ int gb_read_minimap(unsigned char *out, int cap)
 
             kind = GB_MM_FLOOR;
             if (known) {
-                if (have_flag(f_ptr->flags, FF_STAIRS) || have_flag(f_ptr->flags, FF_ENTRANCE)
+                if (have_flag(f_ptr->flags, FF_TOWN)) {
+                    /* 広域マップの町（原作は床と同じに置く）（2026-12-14。決めたこと「統合版で広域マップのあるコアは同じ仕様にして」——変愚と同じく水・森・溶岩・町を分け、広域マップでは地面を草の色で送る）。 */
+                    kind = GB_MM_TOWN;
+                } else if (have_flag(f_ptr->flags, FF_STAIRS) || have_flag(f_ptr->flags, FF_ENTRANCE)
                     || have_flag(f_ptr->flags, FF_QUEST_ENTER)) {
                     kind = GB_MM_STAIRS;
                 } else if (have_flag(f_ptr->flags, FF_DOOR)) {
@@ -1948,6 +1951,15 @@ int gb_read_minimap(unsigned char *out, int cap)
                      * 町の読み取りとクリック移動の経路が壁として扱う（町 4 では東の山と地続きなので岩山に読まれ、氷塊の絵にはならない）。通れるかどうかの規則は変えない（ミニマップの種別は表示と経路の目安だけ）。 */
                     /* 山は壁と分けて送る（町の読み方が「敷地か岩山か」を決めるのに使う）。 */
                     kind = have_flag(f_ptr->flags, FF_MOUNTAIN) ? GB_MM_MOUNTAIN : GB_MM_WALL;
+                } else if (have_flag(f_ptr->flags, FF_WATER)) {
+                    /* 水・溶岩・森は床と分けて送る。役割は床と同じ（画面の経路判定は床と同じに扱う）。 */
+                    kind = GB_MM_WATER;
+                } else if (have_flag(f_ptr->flags, FF_LAVA)) {
+                    kind = GB_MM_LAVA;
+                } else if (have_flag(f_ptr->flags, FF_TREE)) {
+                    kind = GB_MM_TREE;
+                } else if (p_ptr->wild_mode) {
+                    kind = GB_MM_GRASS;
                 }
             }
             if (known && gb_grid_lit_now(c_ptr) && c_ptr->o_idx && (kind != GB_MM_STAIRS)) {
@@ -3892,4 +3904,248 @@ int gb_test_monster_act_poll(void)
     busy = 0;
 
     return (p_ptr->is_dead || p_ptr->leaving) ? ESCAPE : 0;
+}
+
+/*
+ * ============================================================
+ * 「=」のオプションを環境全体で持つ（2026-12-14）
+ * ============================================================
+ * 決めたこと「オプション設定はセーブデータ単位ではなく環境全体で保存できるようにして」。
+ * 原作はオプションをセーブへ書く（save.c の wr_options）。セーブの形は変えず、
+ * lib/user/hd2d-options.txt（ANGBAND_DIR_USER）に共通の値を置き、遊び始めにセーブの値へ上書きする。
+ * 変愚・短愚の presentation/bridge/presentation_bridge.cpp の sync_global_options・Frox の frox/adapter/fc_shim.c と同じ決まり。
+ *
+ * 対象（決めたこと「誕生時とチート以外」）:
+ * - option_info[] のうち頁が誕生時（OPT_PAGE_BIRTH）でも 0 でもないもの
+ * - 「=」の数の設定: 基本ウェイト量・低ヒットポイント警告・低魔力警告・自動セーブ
+ * - チートのオプション（cheat_info[]）とウィンドウ・フラグは対象外（サブパネルは画面側の cfg が環境全体で持つ）
+ *
+ * 流れ:
+ * - 遊び始め（character_generated が立った最初のフレーム）:
+ *   共通のファイルが無ければいまの値で作る。ロードしたキャラクターは共通の値で上書きする。
+ *   新しいキャラクター（character_loaded が偽）は、誕生の間に「=」で変えた項目だけ残し、他は共通の値にする。
+ * - 遊んでいる間に値が変わったら（「=」で変えた）共通のファイルへ書く。
+ * 文字列のリテラルは ASCII だけにする（Android の変換ツリーが日本語のリテラルを翻すため）。
+ */
+#define FC_GOPT_MAX 320
+
+typedef struct gb_gopt
+{
+    char key[64];
+    int value;
+} gb_gopt;
+
+typedef struct gb_gopt_set
+{
+    int count;
+    gb_gopt items[FC_GOPT_MAX];
+} gb_gopt_set;
+
+static int gb_gopt_playing = 0;
+static int gb_gopt_birth_seen = 0;
+static gb_gopt_set gb_gopt_at_birth;
+static gb_gopt_set gb_gopt_expected;
+
+static void gb_gopt_put(gb_gopt_set *set, const char *key, int value)
+{
+    int i;
+    for (i = 0; i < set->count; i++)
+    {
+        if (strcmp(set->items[i].key, key) == 0)
+        {
+            set->items[i].value = value;
+            return;
+        }
+    }
+    if (set->count >= FC_GOPT_MAX) return;
+    my_strcpy(set->items[set->count].key, key, sizeof(set->items[set->count].key));
+    set->items[set->count].value = value;
+    set->count++;
+}
+
+static const gb_gopt *gb_gopt_find(const gb_gopt_set *set, const char *key)
+{
+    int i;
+    for (i = 0; i < set->count; i++)
+    {
+        if (strcmp(set->items[i].key, key) == 0) return &set->items[i];
+    }
+    return NULL;
+}
+
+static bool gb_gopt_same(const gb_gopt_set *a, const gb_gopt_set *b)
+{
+    int i;
+    if (a->count != b->count) return FALSE;
+    for (i = 0; i < a->count; i++)
+    {
+        const gb_gopt *other = gb_gopt_find(b, a->items[i].key);
+        if (!other || other->value != a->items[i].value) return FALSE;
+    }
+    return TRUE;
+}
+
+static bool gb_gopt_is_global(const option_type *option)
+{
+    return (option->o_page != 0) && (option->o_page != OPT_PAGE_BIRTH);
+}
+
+static void gb_gopt_current(gb_gopt_set *out)
+{
+    int i;
+    char key[64];
+    out->count = 0;
+    for (i = 0; option_info[i].o_desc; i++)
+    {
+        if (!option_info[i].o_var || !option_info[i].o_text || !gb_gopt_is_global(&option_info[i])) continue;
+        strnfmt(key, sizeof(key), "option.%s", option_info[i].o_text);
+        gb_gopt_put(out, key, *option_info[i].o_var ? 1 : 0);
+    }
+    gb_gopt_put(out, "delay_factor", delay_factor);
+    gb_gopt_put(out, "hitpoint_warn", hitpoint_warn);
+    gb_gopt_put(out, "mana_warn", mana_warn);
+    gb_gopt_put(out, "autosave_l", autosave_l ? 1 : 0);
+    gb_gopt_put(out, "autosave_t", autosave_t ? 1 : 0);
+    gb_gopt_put(out, "autosave_freq", autosave_freq);
+}
+
+static int gb_gopt_clamp(int value, int lo, int hi)
+{
+    return (value < lo) ? lo : ((value > hi) ? hi : value);
+}
+
+static void gb_gopt_apply(const gb_gopt_set *values)
+{
+    int i;
+    char key[64];
+    const gb_gopt *found;
+    for (i = 0; option_info[i].o_desc; i++)
+    {
+        if (!option_info[i].o_var || !option_info[i].o_text || !gb_gopt_is_global(&option_info[i])) continue;
+        strnfmt(key, sizeof(key), "option.%s", option_info[i].o_text);
+        found = gb_gopt_find(values, key);
+        if (!found) continue;
+        *option_info[i].o_var = found->value ? TRUE : FALSE;
+        if (found->value) option_flag[option_info[i].o_set] |= (1UL << option_info[i].o_bit);
+        else option_flag[option_info[i].o_set] &= ~(1UL << option_info[i].o_bit);
+    }
+    if ((found = gb_gopt_find(values, "delay_factor")) != NULL) delay_factor = (byte)gb_gopt_clamp(found->value, 0, 9);
+    if ((found = gb_gopt_find(values, "hitpoint_warn")) != NULL) hitpoint_warn = (byte)gb_gopt_clamp(found->value, 0, 9);
+    if ((found = gb_gopt_find(values, "mana_warn")) != NULL) mana_warn = (byte)gb_gopt_clamp(found->value, 0, 9);
+    if ((found = gb_gopt_find(values, "autosave_l")) != NULL) autosave_l = found->value ? TRUE : FALSE;
+    if ((found = gb_gopt_find(values, "autosave_t")) != NULL) autosave_t = found->value ? TRUE : FALSE;
+    if ((found = gb_gopt_find(values, "autosave_freq")) != NULL) autosave_freq = (s16b)gb_gopt_clamp(found->value, 0, 32767);
+    /* 見え方のオプション（地図の表示など）を次の描画で効かせる */
+    p_ptr->redraw |= (PR_MAP | PR_EQUIPPY);
+}
+
+static void gb_gopt_path(char *buf, size_t size)
+{
+    path_build(buf, size, ANGBAND_DIR_USER, "hd2d-options.txt");
+}
+
+static bool gb_gopt_read(gb_gopt_set *out)
+{
+    char path[1024];
+    char line[256];
+    FILE *fp;
+    out->count = 0;
+    gb_gopt_path(path, sizeof(path));
+    fp = fopen(path, "r");
+    if (!fp) return FALSE;
+    while (fgets(line, sizeof(line), fp))
+    {
+        char *eq;
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        if (!line[0] || line[0] == '#') continue;
+        eq = strchr(line, '=');
+        if (!eq || eq == line) continue;
+        *eq = '\0';
+        gb_gopt_put(out, line, atoi(eq + 1));
+    }
+    fclose(fp);
+    return out->count > 0;
+}
+
+static void gb_gopt_write(const gb_gopt_set *values)
+{
+    char path[1024];
+    char temporary[1040];
+    FILE *fp;
+    int i;
+    gb_gopt_path(path, sizeof(path));
+    strnfmt(temporary, sizeof(temporary), "%s.new", path);
+    fp = fopen(temporary, "w");
+    if (!fp) return; /* 書けないなら諦める（ゲームは続けられる） */
+    fprintf(fp, "# HD2D: environment-wide options (written automatically; birth and cheat options stay in each save)\n");
+    for (i = 0; i < values->count; i++) fprintf(fp, "%s=%d\n", values->items[i].key, values->items[i].value);
+    fclose(fp);
+    remove(path);
+    rename(temporary, path);
+    fprintf(stderr, "[options] wrote environment-wide options: %d entries\n", values->count);
+}
+
+/* フレームごとに呼ぶ（gb_frame.cpp の capture_frame）。コアのスレッドで動く。 */
+void gb_sync_global_options(void)
+{
+    static gb_gopt_set values;
+    static gb_gopt_set stored;
+    static gb_gopt_set before;
+    int i;
+    if (!character_generated || p_ptr->is_dead)
+    {
+        if (gb_gopt_playing)
+        {
+            gb_gopt_playing = 0;
+            gb_gopt_birth_seen = 0;
+        }
+        if (!character_generated && !character_loaded && !gb_gopt_birth_seen)
+        {
+            gb_gopt_current(&gb_gopt_at_birth);
+            gb_gopt_birth_seen = 1;
+        }
+        return;
+    }
+    if (!gb_gopt_playing)
+    {
+        const bool new_character = !character_loaded;
+        gb_gopt_playing = 1;
+        gb_gopt_current(&values);
+        if (!gb_gopt_read(&stored))
+        {
+            gb_gopt_write(&values);
+        }
+        else
+        {
+            int changed = 0;
+            before = values;
+            for (i = 0; i < values.count; i++)
+            {
+                const gb_gopt *found = gb_gopt_find(&stored, values.items[i].key);
+                const gb_gopt *birth = gb_gopt_find(&gb_gopt_at_birth, values.items[i].key);
+                bool changed_in_birth;
+                if (!found) continue; /* 共通のファイルに無い項目はセーブの値のまま */
+                changed_in_birth = new_character && gb_gopt_birth_seen && birth && (birth->value != values.items[i].value);
+                if (!changed_in_birth) values.items[i].value = found->value;
+            }
+            gb_gopt_apply(&values);
+            gb_gopt_current(&values);
+            for (i = 0; i < values.count; i++)
+            {
+                const gb_gopt *old = gb_gopt_find(&before, values.items[i].key);
+                if (!old || old->value != values.items[i].value) changed++;
+            }
+            fprintf(stderr, "[options] applied environment-wide options: %d changed (new character: %s)\n", changed, new_character ? "yes" : "no");
+            if (!gb_gopt_same(&values, &stored)) gb_gopt_write(&values);
+        }
+        gb_gopt_expected = values;
+        return;
+    }
+    gb_gopt_current(&values);
+    if (!gb_gopt_same(&values, &gb_gopt_expected))
+    {
+        gb_gopt_write(&values);
+        gb_gopt_expected = values;
+    }
 }

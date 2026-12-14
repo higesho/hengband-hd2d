@@ -1637,6 +1637,7 @@ GameFrame capture_frame(unsigned long long frame_id)
      * （＝ゲーム中）はミラーが止まり、地図が出る。**この条件を落とすと
      * 立体が 1 枚も描かれない**（幻想蛮怒 P3 で踏んだ穴と同じ形）。
      */
+    sq_sync_global_options(); //!< 「=」のオプションを環境全体で持つ（2026-12-14。sq_shim.c）
     const int screen = sq_screen_flags();
     const bool generated = (screen & SQ_SCREEN_GENERATED) != 0;
     const bool dead = (screen & SQ_SCREEN_DEAD) != 0;

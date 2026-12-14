@@ -182,6 +182,11 @@ int fc_message_repeat(int age);
 
 /*! @brief `character_generated`。 */
 int fc_character_generated(void);
+/*!
+ * @brief 「=」のオプションを環境全体で持つ（2026-12-14）。`capture_frame` がフレームごとに呼ぶ。
+ * @details 共通のファイルは `lib/user/hd2d-options.txt`。誕生時とチートのオプションは対象外。実装は `fc_shim.c` の末尾。
+ */
+void fc_sync_global_options(void);
 
 /*! @brief キー配列が rogue 式か（`rogue_like_commands`）。pad 表が見る。 */
 int fc_rogue_like_commands(void);
@@ -433,6 +438,7 @@ int fc_read_map(int x0, int y0, int w, int h, fc_map_cell *out, int cap);
 #define FC_MM_GRASS 11 /*!< `feat_grass` / `feat_flower`（旗が無いので番号で見る） */
 #define FC_MM_LAVA 12 /*!< `FF_LAVA`（40） */
 #define FC_MM_SNOW 13 /*!< `FF_SNOW`（50）。雪原と Snow castle の床 */
+#define FC_MM_TOWN 14 /*!< 広域マップの町（2026-12-14。決めたこと「統合版で広域マップのあるコアは同じ仕様にして」——変愚と同じく水・森・溶岩・町を分け、広域マップでは地面を草の色で送る） */
 
 /*!
  * @brief 階全体を 1 バイト 1 マスで読む。

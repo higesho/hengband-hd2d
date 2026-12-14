@@ -2,6 +2,7 @@
 #include "compat/curses.h"
 #include "rogue.h"
 #include "rl_i18n.h"
+#include "rl_host.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -694,4 +695,146 @@ int rl_status_effects_selftest(void)
     hungry_state = saved_hungry; no_command = saved_no_command; no_move = saved_no_move;
     for (i = 0; i < RL_RING_MAX; ++i) rl_selftest_know(i, saved_know[i]);
     return failures;
+}
+
+
+/*
+ * 「o」のオプションを環境全体で持つ（2026-12-14）。決めたこと「オプション設定はセーブデータ単位ではなく
+ * 環境全体で保存できるようにして」。3.6 も 5.4 もオプションをセーブへ書く（state.c）。セーブの形は変えず、
+ * ホームフォルダ（rl_host_home_dir）の hd2d-options.txt に共通の値を置き、遊び始めにセーブの値へ上書きする。
+ * 変愚・短愚の presentation/bridge/presentation_bridge.cpp の sync_global_options と同じ決まり。
+ * 名前（name）と果物（fruit）はキャラクターごとの値なので対象外。Rogue には誕生時とチートのオプションが無い。
+ * RogueClone2 はアダプタ（rogue2/adapter/r2_persist.c）が前から環境全体のファイルで持っている。
+ */
+#if RL_GENERATION == 36
+typedef int rl_gopt_bool; /* 3.6 の真偽は int で、bool の型が無い（使わない） */
+#else
+typedef bool rl_gopt_bool;
+#endif
+
+typedef struct rl_gopt_entry {
+    const char *key;
+    int *int_value;           /* 3.6 は int、5.4 の inv_type も int */
+    rl_gopt_bool *bool_value; /* 5.4 の真偽 */
+    int max;
+} rl_gopt_entry;
+
+static const rl_gopt_entry rl_gopt_entries[] = {
+#if RL_GENERATION == 36
+    {"option.terse", &terse, NULL, 1},
+    {"option.flush", &fight_flush, NULL, 1},
+    {"option.jump", &jump, NULL, 1},
+    {"option.step", &slow_invent, NULL, 1},
+    {"option.askme", &askme, NULL, 1},
+#else
+    {"option.terse", NULL, &terse, 1},
+    {"option.flush", NULL, &fight_flush, 1},
+    {"option.jump", NULL, &jump, 1},
+    {"option.seefloor", NULL, &see_floor, 1},
+    {"option.passgo", NULL, &passgo, 1},
+    {"option.tombstone", NULL, &tombstone, 1},
+    {"option.inven", &inv_type, NULL, 2},
+#endif
+};
+#define RL_GOPT_COUNT ((int)(sizeof(rl_gopt_entries) / sizeof(rl_gopt_entries[0])))
+
+static int rl_gopt_playing = 0;
+static int rl_gopt_expected[RL_GOPT_COUNT];
+
+static int rl_gopt_get(int i)
+{
+    const rl_gopt_entry *e = &rl_gopt_entries[i];
+    return e->int_value ? *e->int_value : (*e->bool_value ? 1 : 0);
+}
+
+static void rl_gopt_set(int i, int value)
+{
+    const rl_gopt_entry *e = &rl_gopt_entries[i];
+    if (value < 0) value = 0;
+    if (value > e->max) value = e->max;
+    if (e->int_value) *e->int_value = value;
+    else *e->bool_value = value ? TRUE : FALSE;
+}
+
+static void rl_gopt_path(char *buf, size_t size)
+{
+    const char *home = rl_host_home_dir();
+    snprintf(buf, size, "%s/hd2d-options.txt", (home && home[0]) ? home : ".");
+}
+
+static int rl_gopt_read(int *values)
+{
+    char path[4096];
+    char line[256];
+    FILE *fp;
+    int any = 0;
+    int i;
+    for (i = 0; i < RL_GOPT_COUNT; ++i) values[i] = rl_gopt_get(i);
+    rl_gopt_path(path, sizeof(path));
+    fp = fopen(path, "r");
+    if (fp == NULL) return 0;
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        char *eq = strchr(line, '=');
+        if (line[0] == '#' || eq == NULL || eq == line) continue;
+        *eq = '\0';
+        for (i = 0; i < RL_GOPT_COUNT; ++i) {
+            if (strcmp(line, rl_gopt_entries[i].key) == 0) {
+                values[i] = atoi(eq + 1);
+                any = 1;
+            }
+        }
+    }
+    fclose(fp);
+    return any;
+}
+
+static void rl_gopt_write(const int *values)
+{
+    char path[4096];
+    char temporary[4200];
+    FILE *fp;
+    int i;
+    rl_gopt_path(path, sizeof(path));
+    snprintf(temporary, sizeof(temporary), "%s.new", path);
+    fp = fopen(temporary, "w");
+    if (fp == NULL) return; /* 書けないなら諦める（ゲームは続けられる） */
+    fprintf(fp, "# HD2D: environment-wide options (written automatically; name and fruit stay in each save)\n");
+    for (i = 0; i < RL_GOPT_COUNT; ++i) fprintf(fp, "%s=%d\n", rl_gopt_entries[i].key, values[i]);
+    fclose(fp);
+    remove(path);
+    rename(temporary, path);
+    fprintf(stderr, "[options] wrote environment-wide options: %d entries\n", RL_GOPT_COUNT);
+}
+
+void rl_sync_global_options(int in_game)
+{
+    int values[RL_GOPT_COUNT];
+    int i;
+    if (!in_game) {
+        rl_gopt_playing = 0;
+        return;
+    }
+    if (!rl_gopt_playing) {
+        int stored[RL_GOPT_COUNT];
+        rl_gopt_playing = 1;
+        for (i = 0; i < RL_GOPT_COUNT; ++i) values[i] = rl_gopt_get(i);
+        if (!rl_gopt_read(stored)) {
+            rl_gopt_write(values);
+        } else {
+            int changed = 0;
+            for (i = 0; i < RL_GOPT_COUNT; ++i) {
+                rl_gopt_set(i, stored[i]);
+                if (rl_gopt_get(i) != values[i]) ++changed;
+                values[i] = rl_gopt_get(i);
+            }
+            fprintf(stderr, "[options] applied environment-wide options: %d changed (new character: no)\n", changed);
+        }
+        memcpy(rl_gopt_expected, values, sizeof(values));
+        return;
+    }
+    for (i = 0; i < RL_GOPT_COUNT; ++i) values[i] = rl_gopt_get(i);
+    if (memcmp(values, rl_gopt_expected, sizeof(values)) != 0) {
+        rl_gopt_write(values);
+        memcpy(rl_gopt_expected, values, sizeof(values));
+    }
 }

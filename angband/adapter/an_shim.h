@@ -217,6 +217,11 @@ unsigned long long an_debug_current_frame_id(void);
 /*! `screen_save_depth > 0` または `character_generated` が偽（設計 §6.2）。 */
 int an_menu_open(void);
 int an_character_generated(void);
+/*!
+ * @brief 「=」のオプションを環境全体で持つ（2026-12-14）。`build_frame` がフレームごとに呼ぶ。
+ * @details 共通のファイルは `lib/user/hd2d-options.txt`。誕生時とチートのオプションは対象外。実装は `an_bootstrap.c` の末尾。
+ */
+void an_sync_global_options(void);
 
 /*!
  * @brief A1/A2（`ui-menu.c` の差し込み）が実際に呼ばれた回数。

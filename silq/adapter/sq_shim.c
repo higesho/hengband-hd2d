@@ -2275,3 +2275,234 @@ int sq_awaiting_command(void)
     }
     return inkey_flag ? 1 : 0;
 }
+
+/*
+ * ============================================================
+ * 「=」のオプションを環境全体で持つ（2026-12-14）
+ * ============================================================
+ * 決めたこと「オプション設定はセーブデータ単位ではなく環境全体で保存できるようにして」。
+ * 原作はオプションをセーブへ書く（save.c の wr_options。op_ptr->opt[] と delay_factor・hitpoint_warn）。セーブの形は変えず、
+ * lib/user/hd2d-options.txt（ANGBAND_DIR_USER）に共通の値を置き、遊び始めにセーブの値へ上書きする。
+ * 変愚・短愚の presentation/bridge/presentation_bridge.cpp の sync_global_options・Frox の frox/adapter/fc_shim.c と同じ決まり。
+ *
+ * 対象（決めたこと「誕生時とチート以外」）:
+ * - op_ptr->opt[] の 0〜OPT_BIRTH-1 番（名前 option_text[] があるもの）。OPT_BIRTH 番から上は誕生時・チート・
+ *   その写し（OPT_ADULT・OPT_SCORE）なので対象外
+ * - 「=」の数の設定: 基本ウェイト量・低ヒットポイント警告
+ * - ウィンドウ・フラグは対象外（サブパネルは画面側の cfg が環境全体で持つ）
+ *
+ * 流れ:
+ * - 遊び始め（character_generated が立った最初のフレーム）:
+ *   共通のファイルが無ければいまの値で作る。ロードしたキャラクターは共通の値で上書きする。
+ *   新しいキャラクター（character_loaded が偽）は、誕生の間に「=」で変えた項目だけ残し、他は共通の値にする。
+ * - 遊んでいる間に値が変わったら（「=」で変えた）共通のファイルへ書く。
+ * 文字列のリテラルは ASCII だけにする（Android の変換ツリーが日本語のリテラルを翻すため）。
+ */
+#define FC_GOPT_MAX 320
+
+typedef struct sq_gopt
+{
+    char key[64];
+    int value;
+} sq_gopt;
+
+typedef struct sq_gopt_set
+{
+    int count;
+    sq_gopt items[FC_GOPT_MAX];
+} sq_gopt_set;
+
+static int sq_gopt_playing = 0;
+static int sq_gopt_birth_seen = 0;
+static sq_gopt_set sq_gopt_at_birth;
+static sq_gopt_set sq_gopt_expected;
+
+static void sq_gopt_put(sq_gopt_set *set, const char *key, int value)
+{
+    int i;
+    for (i = 0; i < set->count; i++)
+    {
+        if (strcmp(set->items[i].key, key) == 0)
+        {
+            set->items[i].value = value;
+            return;
+        }
+    }
+    if (set->count >= FC_GOPT_MAX) return;
+    strncpy(set->items[set->count].key, key, sizeof(set->items[set->count].key) - 1);
+    set->items[set->count].key[sizeof(set->items[set->count].key) - 1] = '\0';
+    set->items[set->count].value = value;
+    set->count++;
+}
+
+static const sq_gopt *sq_gopt_find(const sq_gopt_set *set, const char *key)
+{
+    int i;
+    for (i = 0; i < set->count; i++)
+    {
+        if (strcmp(set->items[i].key, key) == 0) return &set->items[i];
+    }
+    return NULL;
+}
+
+static bool sq_gopt_same(const sq_gopt_set *a, const sq_gopt_set *b)
+{
+    int i;
+    if (a->count != b->count) return FALSE;
+    for (i = 0; i < a->count; i++)
+    {
+        const sq_gopt *other = sq_gopt_find(b, a->items[i].key);
+        if (!other || other->value != a->items[i].value) return FALSE;
+    }
+    return TRUE;
+}
+
+
+static void sq_gopt_current(sq_gopt_set *out)
+{
+    int i;
+    char key[64];
+    out->count = 0;
+    for (i = 0; i < OPT_BIRTH; i++)
+    {
+        if (!option_text[i]) continue;
+        strnfmt(key, sizeof(key), "option.%s", option_text[i]);
+        sq_gopt_put(out, key, op_ptr->opt[i] ? 1 : 0);
+    }
+    sq_gopt_put(out, "delay_factor", op_ptr->delay_factor);
+    sq_gopt_put(out, "hitpoint_warn", op_ptr->hitpoint_warn);
+}
+
+static int sq_gopt_clamp(int value, int lo, int hi)
+{
+    return (value < lo) ? lo : ((value > hi) ? hi : value);
+}
+
+static void sq_gopt_apply(const sq_gopt_set *values)
+{
+    int i;
+    char key[64];
+    const sq_gopt *found;
+    for (i = 0; i < OPT_BIRTH; i++)
+    {
+        if (!option_text[i]) continue;
+        strnfmt(key, sizeof(key), "option.%s", option_text[i]);
+        found = sq_gopt_find(values, key);
+        if (found) op_ptr->opt[i] = found->value ? TRUE : FALSE;
+    }
+    if ((found = sq_gopt_find(values, "delay_factor")) != NULL) op_ptr->delay_factor = (byte)sq_gopt_clamp(found->value, 0, 9);
+    if ((found = sq_gopt_find(values, "hitpoint_warn")) != NULL) op_ptr->hitpoint_warn = (byte)sq_gopt_clamp(found->value, 0, 9);
+    /* 見え方のオプション（地図の表示など）を次の描画で効かせる */
+    p_ptr->redraw |= (PR_MAP | PR_EQUIPPY);
+}
+
+static void sq_gopt_path(char *buf, size_t size)
+{
+    path_build(buf, size, ANGBAND_DIR_USER, "hd2d-options.txt");
+}
+
+static bool sq_gopt_read(sq_gopt_set *out)
+{
+    char path[1024];
+    char line[256];
+    FILE *fp;
+    out->count = 0;
+    sq_gopt_path(path, sizeof(path));
+    fp = fopen(path, "r");
+    if (!fp) return FALSE;
+    while (fgets(line, sizeof(line), fp))
+    {
+        char *eq;
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        if (!line[0] || line[0] == '#') continue;
+        eq = strchr(line, '=');
+        if (!eq || eq == line) continue;
+        *eq = '\0';
+        sq_gopt_put(out, line, atoi(eq + 1));
+    }
+    fclose(fp);
+    return out->count > 0;
+}
+
+static void sq_gopt_write(const sq_gopt_set *values)
+{
+    char path[1024];
+    char temporary[1040];
+    FILE *fp;
+    int i;
+    sq_gopt_path(path, sizeof(path));
+    strnfmt(temporary, sizeof(temporary), "%s.new", path);
+    fp = fopen(temporary, "w");
+    if (!fp) return; /* 書けないなら諦める（ゲームは続けられる） */
+    fprintf(fp, "# HD2D: environment-wide options (written automatically; birth and cheat options stay in each save)\n");
+    for (i = 0; i < values->count; i++) fprintf(fp, "%s=%d\n", values->items[i].key, values->items[i].value);
+    fclose(fp);
+    remove(path);
+    rename(temporary, path);
+    fprintf(stderr, "[options] wrote environment-wide options: %d entries\n", values->count);
+}
+
+/* フレームごとに呼ぶ（sq_frame.cpp の capture_frame）。コアのスレッドで動く。 */
+void sq_sync_global_options(void)
+{
+    static sq_gopt_set values;
+    static sq_gopt_set stored;
+    static sq_gopt_set before;
+    int i;
+    if (!character_generated || p_ptr->is_dead)
+    {
+        if (sq_gopt_playing)
+        {
+            sq_gopt_playing = 0;
+            sq_gopt_birth_seen = 0;
+        }
+        if (!character_generated && !character_loaded && !sq_gopt_birth_seen)
+        {
+            sq_gopt_current(&sq_gopt_at_birth);
+            sq_gopt_birth_seen = 1;
+        }
+        return;
+    }
+    if (!sq_gopt_playing)
+    {
+        const bool new_character = !character_loaded;
+        sq_gopt_playing = 1;
+        sq_gopt_current(&values);
+        if (!sq_gopt_read(&stored))
+        {
+            sq_gopt_write(&values);
+        }
+        else
+        {
+            int changed = 0;
+            before = values;
+            for (i = 0; i < values.count; i++)
+            {
+                const sq_gopt *found = sq_gopt_find(&stored, values.items[i].key);
+                const sq_gopt *birth = sq_gopt_find(&sq_gopt_at_birth, values.items[i].key);
+                bool changed_in_birth;
+                if (!found) continue; /* 共通のファイルに無い項目はセーブの値のまま */
+                changed_in_birth = new_character && sq_gopt_birth_seen && birth && (birth->value != values.items[i].value);
+                if (!changed_in_birth) values.items[i].value = found->value;
+            }
+            sq_gopt_apply(&values);
+            sq_gopt_current(&values);
+            for (i = 0; i < values.count; i++)
+            {
+                const sq_gopt *old = sq_gopt_find(&before, values.items[i].key);
+                if (!old || old->value != values.items[i].value) changed++;
+            }
+            fprintf(stderr, "[options] applied environment-wide options: %d changed (new character: %s)\n", changed, new_character ? "yes" : "no");
+            if (!sq_gopt_same(&values, &stored)) sq_gopt_write(&values);
+        }
+        sq_gopt_expected = values;
+        return;
+    }
+    sq_gopt_current(&values);
+    if (!sq_gopt_same(&values, &sq_gopt_expected))
+    {
+        sq_gopt_write(&values);
+        sq_gopt_expected = values;
+    }
+}

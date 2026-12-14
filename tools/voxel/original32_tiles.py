@@ -5,6 +5,8 @@
 決めたこと（2026-11-08）「変愚の新バージョンが出たから対応しよう。今回は公式の32pxタイルが入ってるからボクセル板にして
 8px64pxと切り替えられるようにして」「今回のリリースでは32pxの板をデフォルトに」。決めたこと（同日・遊ぶ人）:
   - 素材は hengband.xtra の `graf/original32.png`（dis- 氏。CC0 1.0。2026-11-05 のコミット 3a00142）。
+    2026-11-25 に、種族と絵が食い違っていた 101 体（206 枠）を直した版（コミット 752546f。master 7b37122）へ差し替えた
+    （気づいたこと hengband.xtra#20 を受けた上流の直し #21。統合版へは 2026-12-14 に写した。単体版の）。
     本体の対応表（変愚 3.0.2.7 の `src/view/original-*.inc`）と組で使う。
   - 怪物とプレイヤーは、本体が 2D 表示で読み込むときに掛ける手当て（`view/actor-readability.h` の readable_actor_tile。
     枠いっぱいへの拡大・色の段の削減・明るい縁取り）を掛けた絵を板にする。アイテムには本体も掛けないので掛けない。
@@ -45,7 +47,8 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[2]
 UPSTREAM = ROOT.parent / "roguelike-cores" / "upstream" / "hengband"
 SHEET = ROOT.parent / "roguelike-cores" / "extras" / "hengband-original32" / "original32.png"
-SHEET_SHA256 = "c54f92b25c7fa81bace3969186236b116e316cd2cda6323d08dfbb03564ea189"  # original32.README.txt に書かれた値
+# 直った版（7b37122）のハッシュ。上流の original32.README.txt は直す前の値（c54f92b2…）のまま
+SHEET_SHA256 = "99ebcc82619294a4524be3c7c298c87e64b05c8359a5d4e3369312ae15515553"
 REV = "3.0.2.7-Beta"
 HEADER = ROOT / "presentation" / "bridge" / "original32_tile_table.h"
 SLAB_DIR = ROOT / "assets" / "voxel" / "slab"
@@ -153,7 +156,7 @@ def readable_actor_tile(tile: Image.Image, player: bool) -> Image.Image:
 
 def load_sheet() -> Image.Image:
     if not SHEET.is_file():
-        raise SystemExit(f"素材が無い: {SHEET}（hengband.xtra の 3a00142 の graf/original32.png を置く）")
+        raise SystemExit(f"素材が無い: {SHEET}（hengband.xtra の 7b37122 の graf/original32.png を置く）")
     digest = hashlib.sha256(SHEET.read_bytes()).hexdigest()
     if digest != SHEET_SHA256:
         raise SystemExit(f"素材のハッシュが違う: {digest}（説明書の値 {SHEET_SHA256}）")

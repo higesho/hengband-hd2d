@@ -740,7 +740,7 @@ std::string UiProbe::snapshot_json(std::string_view poll_phase, std::string_view
         if (full && !f.floor_rows.empty()) {
             cells["floor"] = Json{ { "w", static_cast<int>(f.floor_rows.front().size()) }, { "h", static_cast<int>(f.floor_rows.size()) },
                 { "rows", f.floor_rows },
-                { "legend", " 未踏  . 床  # 壁  + 扉  > 階段  ! アイテム  m 敵  @ 自分  ^ 山  ~ 水  T 木  \" 草  L 溶岩  s 雪" } };
+                { "legend", " 未踏  . 床  # 壁  + 扉  > 階段  ! アイテム  m 敵  @ 自分  ^ 山  ~ 水  T 木  \" 草  L 溶岩  s 雪  H 町" } };
         }
         map["cells"] = std::move(cells);
     }

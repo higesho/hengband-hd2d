@@ -16,6 +16,8 @@ typedef struct rl_inventory_item_state {
 } rl_inventory_item_state;
 
 int rl_inventory_count(void);
+/* 「o」のオプションを環境全体で持つ（2026-12-14）。フレームごとに呼ぶ。in_game はゲームが始まってから終わるまで真。実装は rl_inventory.c の末尾。 */
+void rl_sync_global_options(int in_game);
 /* 表示中の記号 A-Z に対応する原作のモンスター名（英語。訳は画面側で当てる）。 */
 const char *rl_monster_name(int letter);
 int rl_inventory_item(int index, rl_inventory_item_state *out);

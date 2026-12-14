@@ -152,6 +152,7 @@ struct SdlUiOptions {
      * （`presentation/term/sdl_sub_window_terms.h`）。それが**在れば優先**され、
      * 無いときにここの値が使われる。つまりこの既定が効くのは
      * 「新規キャラクター」と「まだ構成を触っていないキャラクター」。
+     * **2026-12-14 からセーブごとの構成は使わない**（`kPerSaveSubPanels`。配置は環境全体でここの値だけ）。
      */
     //! 既定は従来の 5 枚ぶんだけ埋め、増えた 6・7 枚目は「UI 既定」（-1）にしておく。
     int sub_panel_kind[kSubPanelCount]{ 6, 8, 1, 3, 0, -1, -1 };

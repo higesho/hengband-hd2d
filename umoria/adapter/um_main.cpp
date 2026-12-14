@@ -1012,6 +1012,123 @@ void fill_confirm_question(GameFrame &frame, const std::string &top)
 }
 
 /*
+ * 「=」のオプションを環境全体で持つ（2026-12-14）。決めたこと「オプション設定はセーブデータ単位ではなく
+ * 環境全体で保存できるようにして」。原作はオプションをセーブへ書く（game_save.cpp の 0x1〜0x400 のビット）。
+ * セーブの形は変えず、セーブと同じフォルダの hd2d-options.txt に共通の値を置き、遊び始めにセーブの値へ上書きする。
+ * 変愚・短愚の presentation/bridge/presentation_bridge.cpp の sync_global_options と同じ決まり。
+ * Umoria には誕生時とチートのオプションが無く、誕生の間に「=」も開けないので、11 個すべてを対象にし、
+ * 新しいキャラクターも共通の値で始める。
+ */
+namespace {
+struct UmGlobalOption {
+    const char *key;
+    bool *value;
+};
+
+const UmGlobalOption kUmGlobalOptions[] = {
+    {"option.display_counts", &config::options::display_counts},
+    {"option.find_bound", &config::options::find_bound},
+    {"option.run_cut_corners", &config::options::run_cut_corners},
+    {"option.run_examine_corners", &config::options::run_examine_corners},
+    {"option.run_ignore_doors", &config::options::run_ignore_doors},
+    {"option.run_print_self", &config::options::run_print_self},
+    {"option.highlight_seams", &config::options::highlight_seams},
+    {"option.prompt_to_pickup", &config::options::prompt_to_pickup},
+    {"option.use_roguelike_keys", &config::options::use_roguelike_keys},
+    {"option.show_inventory_weights", &config::options::show_inventory_weights},
+    {"option.error_beep_sound", &config::options::error_beep_sound},
+};
+
+bool g_um_options_playing = false;
+std::vector<int> g_um_options_expected;
+
+std::vector<int> um_current_global_options()
+{
+    std::vector<int> values;
+    for (const auto &option : kUmGlobalOptions) values.push_back(*option.value ? 1 : 0);
+    return values;
+}
+
+std::string um_global_options_path()
+{
+    if (config::files::save_game.empty()) return {};
+    return (std::filesystem::path(config::files::save_game).parent_path() / "hd2d-options.txt").string();
+}
+
+bool um_read_global_options(std::vector<int> &values)
+{
+    const std::string path = um_global_options_path();
+    if (path.empty()) return false;
+    std::FILE *fp = std::fopen(path.c_str(), "r");
+    if (fp == nullptr) return false;
+    values = um_current_global_options();
+    bool any = false;
+    char line[256];
+    while (std::fgets(line, sizeof(line), fp) != nullptr) {
+        std::string text(line);
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+        const auto eq = text.find('=');
+        if (text.empty() || text[0] == '#' || eq == std::string::npos || eq == 0) continue;
+        const std::string key = text.substr(0, eq);
+        for (std::size_t i = 0; i < std::size(kUmGlobalOptions); ++i) {
+            if (key == kUmGlobalOptions[i].key) {
+                values[i] = std::atoi(text.c_str() + eq + 1) != 0 ? 1 : 0;
+                any = true;
+            }
+        }
+    }
+    std::fclose(fp);
+    return any;
+}
+
+void um_write_global_options(const std::vector<int> &values)
+{
+    const std::string path = um_global_options_path();
+    if (path.empty()) return;
+    const std::string temporary = path + ".new";
+    std::FILE *fp = std::fopen(temporary.c_str(), "w");
+    if (fp == nullptr) return; // 書けないなら諦める（ゲームは続けられる）
+    std::fprintf(fp, "# HD2D: environment-wide options (written automatically)\n");
+    for (std::size_t i = 0; i < std::size(kUmGlobalOptions); ++i) std::fprintf(fp, "%s=%d\n", kUmGlobalOptions[i].key, values[i]);
+    std::fclose(fp);
+    std::error_code ec;
+    std::filesystem::rename(temporary, path, ec);
+    std::fprintf(stderr, "[options] wrote environment-wide options: %d entries\n", static_cast<int>(values.size()));
+}
+
+/* フレームごとに呼ぶ（capture_frame）。 */
+void um_sync_global_options(bool in_game)
+{
+    if (!in_game) {
+        g_um_options_playing = false;
+        return;
+    }
+    std::vector<int> values = um_current_global_options();
+    if (!g_um_options_playing) {
+        g_um_options_playing = true;
+        std::vector<int> stored;
+        if (!um_read_global_options(stored)) {
+            um_write_global_options(values);
+        } else {
+            int changed = 0;
+            for (std::size_t i = 0; i < std::size(kUmGlobalOptions); ++i) {
+                if (values[i] != stored[i]) ++changed;
+                *kUmGlobalOptions[i].value = stored[i] != 0;
+            }
+            values = um_current_global_options();
+            std::fprintf(stderr, "[options] applied environment-wide options: %d changed (new character: no)\n", changed);
+        }
+        g_um_options_expected = values;
+        return;
+    }
+    if (values != g_um_options_expected) {
+        um_write_global_options(values);
+        g_um_options_expected = values;
+    }
+}
+} // namespace
+
+/*
  * M2: キャラができてからは地図を状態から組んで立体で描かせる。端末の字を送るのは、
  * 地図が覆われている間（持ち物・店・ヘルプ・人物表など）とキャラ作成・死亡の画だけ。
  */
@@ -1024,6 +1141,7 @@ GameFrame capture_frame()
     frame.hud.name = kCoreName;
     frame.text_input_active = umoria::term_text_input_active();
     const bool in_game = game.character_generated && !game.character_is_dead;
+    um_sync_global_options(in_game); // 「=」のオプションを環境全体で持つ（2026-12-14）
     if (in_game) umoria::fill_world_frame(frame);
     if (in_game && umoria::map_screen_active()) {
         frame.menu_open = false;

@@ -961,6 +961,16 @@ uint8_t translate_minimap_kind(unsigned char gb_kind)
         return static_cast<uint8_t>(MinimapKind::Player);
     case GB_MM_MOUNTAIN:
         return static_cast<uint8_t>(MinimapKind::Mountain);
+    case GB_MM_WATER:
+        return static_cast<uint8_t>(MinimapKind::Water);
+    case GB_MM_TREE:
+        return static_cast<uint8_t>(MinimapKind::Tree);
+    case GB_MM_GRASS:
+        return static_cast<uint8_t>(MinimapKind::Grass);
+    case GB_MM_LAVA:
+        return static_cast<uint8_t>(MinimapKind::Lava);
+    case GB_MM_TOWN:
+        return static_cast<uint8_t>(MinimapKind::Town);
     default:
         return static_cast<uint8_t>(MinimapKind::Unknown);
     }
@@ -1537,6 +1547,7 @@ GameFrame capture_frame(unsigned long long frame_id)
      * 進捗や `-more-` 待ちが**画面に 1 文字も出ないまま固まる**（変愚が Android で
      * 実際に踏んだ穴。`presentation_bridge.cpp:3151-3160`）。
      */
+    gb_sync_global_options(); //!< 「=」のオプションを環境全体で持つ（2026-12-14。gb_shim.c）
     const int screen = gb_screen_flags();
     const bool generated = (screen & GB_SCREEN_GENERATED) != 0;
     const bool dead = (screen & GB_SCREEN_DEAD) != 0;

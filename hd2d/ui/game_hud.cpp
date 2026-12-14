@@ -547,6 +547,10 @@ RectPx draw_minimap(UiPaint &paint, const UiLayout &layout, const GameFrame &fra
             case MinimapKind::Snow:
                 color = rgba8(212, 222, 238, 170);
                 break;
+            //! 広域マップの町（2026-12-14。決めたこと「紫の点」）。ダンジョンの入口（白）と色で見分ける。
+            case MinimapKind::Town:
+                color = rgba8(200, 110, 255, 255);
+                break;
             case MinimapKind::Door:
                 color = rgba8(168, 168, 176, 200);
                 break;

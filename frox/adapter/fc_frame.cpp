@@ -1065,6 +1065,8 @@ uint8_t translate_minimap_kind(unsigned char fc_kind)
         return static_cast<uint8_t>(MinimapKind::Lava);
     case FC_MM_SNOW:
         return static_cast<uint8_t>(MinimapKind::Snow);
+    case FC_MM_TOWN:
+        return static_cast<uint8_t>(MinimapKind::Town);
     default:
         return static_cast<uint8_t>(MinimapKind::Unknown);
     }
@@ -1477,6 +1479,7 @@ GameFrame capture_frame(unsigned long long frame_id)
      * @ が出来る前は `menu_open` を必ず立てる。ここを落とすと `init_angband` の
      * 進捗や `-more-` 待ちが**画面に 1 文字も出ないまま固まる**。
      */
+    fc_sync_global_options(); //!< 「=」のオプションを環境全体で持つ（2026-12-14。fc_shim.c）
     const int screen = fc_screen_flags();
     const bool generated = (screen & FC_SCREEN_GENERATED) != 0;
     const bool dead = (screen & FC_SCREEN_DEAD) != 0;

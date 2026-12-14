@@ -783,10 +783,152 @@ current_key_mode(void)
     return NH_KEY_OTHER;
 }
 
+
+/*
+ * 「O」のオプションを環境全体で持つ（2026-12-14）。決めたこと「オプション設定はセーブデータ単位ではなく
+ * 環境全体で保存できるようにして」。原作は flags（多くの遊びのオプション）をセーブへ書き、戻すときに .nethackrc の
+ * 値を上書きする（restore.c の "gamestate-flags"）。iflags は保存されず、「O」で変えても次の起動で戻る。
+ * セーブの形は変えず、置き場（savedir）の hd2d-options.txt に共通の値を置き、遊び始め（moveloop の直前）に
+ * 原作が「O」で使う parseoptions を通して当てる。変えたら（キーを読むたびに見る）書き直す。
+ * 対象: 遊びの中で変えられる（set_in_game）真偽のオプションのうち、画面の作りに関わらないもの（下の表。
+ * optlist.h から抜いた）と、複合の pickup_types・runmode・pile_limit。誕生時のオプションは無い（set_in_game でない）。
+ */
+static const char *const nh_gopt_names[] = {
+    "accessiblemsg", "acoustics", "armorstatus", "autodescribe", "autodig", "autoopen",
+    "autopickup", "autoquiver", "checkpoint", "cmdassist", "color", "confirm", "dark_room",
+    "dropped_nopick", "fireassist", "fixinv", "force_invmenu", "goldX", "help", "herecmd_menu",
+    "hilite_pet", "hilite_pile", "hitpointbar", "idlecheckpoint", "implicit_uncursed",
+    "lit_corridor", "lootabc", "mention_decor", "mention_map", "mention_walls", "menucolors",
+    "mon_movement", "pickup_stolen", "pickup_thrown", "price_quotes", "pushweapon", "query_menu",
+    "quick_farsight", "rest_on_space", "safe_pet", "safe_wait", "showdamage", "showexp",
+    "showrace", "showscore", "showvers", "silent", "sortpack", "sounds", "sparkle",
+    "spot_monsters", "terrainstatus", "time", "timed_delay", "tips", "tombstone", "toptenwin",
+    "travel", "verbose", "voices", "weaponstatus", "whatis_menu", "whatis_moveskip",
+    "pickup_types", "runmode", "pile_limit",
+};
+#define NH_GOPT_COUNT ((int) (sizeof nh_gopt_names / sizeof nh_gopt_names[0]))
+#define NH_GOPT_VALUE 128
+
+static char nh_gopt_expected[NH_GOPT_COUNT][NH_GOPT_VALUE];
+static int nh_gopt_ready = 0;
+
+/* いまの値を文字列で（真偽は true / false）。無い項目（組み立てで外れたもの）は空。 */
+static void
+nh_gopt_current(char values[][NH_GOPT_VALUE])
+{
+    int i;
+    for (i = 0; i < NH_GOPT_COUNT; ++i) {
+        const char *v = get_option_value(nh_gopt_names[i], FALSE);
+        Snprintf(values[i], NH_GOPT_VALUE, "%s", v ? v : "");
+    }
+}
+
+static void
+nh_gopt_path(char *buf, size_t size)
+{
+    Snprintf(buf, size, "%s%s", g_savedir, "hd2d-options.txt");
+}
+
+static void
+nh_gopt_write(char values[][NH_GOPT_VALUE])
+{
+    char path[BUFSZ * 2];
+    char temporary[BUFSZ * 2 + 8];
+    FILE *fp;
+    int i, n = 0;
+    nh_gopt_path(path, sizeof path);
+    Snprintf(temporary, sizeof temporary, "%s.new", path);
+    fp = fopen(temporary, "w");
+    if (!fp)
+        return; /* 書けないなら諦める（ゲームは続けられる） */
+    fprintf(fp, "# HD2D: environment-wide options (written automatically)\n");
+    for (i = 0; i < NH_GOPT_COUNT; ++i) {
+        if (!values[i][0])
+            continue;
+        fprintf(fp, "%s=%s\n", nh_gopt_names[i], values[i]);
+        ++n;
+    }
+    fclose(fp);
+    (void) remove(path);
+    (void) rename(temporary, path);
+    fprintf(stderr, "[options] wrote environment-wide options: %d entries\n", n);
+}
+
+/* moveloop の直前に呼ぶ。共通のファイルの値を原作の parseoptions で当てる。 */
+static void
+nh_gopt_apply_at_start(void)
+{
+    static char values[NH_GOPT_COUNT][NH_GOPT_VALUE];
+    char path[BUFSZ * 2];
+    char line[BUFSZ];
+    FILE *fp;
+    int i, changed = 0;
+    nh_gopt_current(values);
+    nh_gopt_path(path, sizeof path);
+    fp = fopen(path, "r");
+    if (!fp) {
+        nh_gopt_write(values);
+    } else {
+        while (fgets(line, sizeof line, fp)) {
+            char *eq = strchr(line, '=');
+            size_t len = strlen(line);
+            while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+                line[--len] = '\0';
+            if (line[0] == '#' || !eq || eq == line)
+                continue;
+            *eq = '\0';
+            for (i = 0; i < NH_GOPT_COUNT; ++i) {
+                char option[BUFSZ];
+                if (strcmp(line, nh_gopt_names[i]) != 0 || !values[i][0] || !strcmp(values[i], eq + 1))
+                    continue;
+                if (!strcmp(eq + 1, "true"))
+                    Snprintf(option, sizeof option, "%s", nh_gopt_names[i]);
+                else if (!strcmp(eq + 1, "false"))
+                    Snprintf(option, sizeof option, "!%s", nh_gopt_names[i]);
+                else
+                    Snprintf(option, sizeof option, "%s:%s", nh_gopt_names[i], eq + 1);
+                if (parseoptions(option, FALSE, FALSE))
+                    ++changed;
+            }
+        }
+        fclose(fp);
+        /* 原作の toggle_bool_option が後で呼ぶ reset_needed_visuals と同じ作り直し（あちらは static） */
+        if (go.opt_need_glyph_reset)
+            reset_glyphmap(gm_optionchange);
+        if (go.opt_need_redraw) {
+            check_gold_symbol();
+            reglyph_darkroom();
+            docrt();
+        }
+        go.opt_need_redraw = FALSE;
+        go.opt_need_glyph_reset = FALSE;
+        fprintf(stderr, "[options] applied environment-wide options: %d changed (new character: no)\n", changed);
+        nh_gopt_current(values);
+        nh_gopt_write(values);
+    }
+    memcpy(nh_gopt_expected, values, sizeof nh_gopt_expected);
+    nh_gopt_ready = 1;
+}
+
+/* キーを読む前に呼ぶ。「O」で変わっていたら書き直す。 */
+static void
+nh_gopt_check(void)
+{
+    static char values[NH_GOPT_COUNT][NH_GOPT_VALUE];
+    if (!nh_gopt_ready || !program_state.in_moveloop || program_state.gameover)
+        return;
+    nh_gopt_current(values);
+    if (memcmp(values, nh_gopt_expected, sizeof nh_gopt_expected) != 0) {
+        nh_gopt_write(values);
+        memcpy(nh_gopt_expected, values, sizeof nh_gopt_expected);
+    }
+}
+
 /* 窓の関数がキーを読む。UI が居なくなった・終了を求められたときは、ホストが hangup へ入って ESC を返す */
 static int
 p_nhgetch(void)
 {
+    nh_gopt_check(); /* 「O」のオプションを環境全体で持つ（2026-12-14） */
     return nh_host_getkey(current_key_mode());
 }
 
@@ -797,6 +939,7 @@ p_nh_poskey(coordxy *x, coordxy *y, int *mod)
 
     if (mod)
         *mod = 0;
+    nh_gopt_check(); /* 「O」のオプションを環境全体で持つ（2026-12-14） */
     key = nh_host_getkey_pos(current_key_mode(), &px, &py, &pmod);
     if (key == 0) {
         /* 地図のクリック（nethack-ui の pos の返事）。原作の CLICK_1 / CLICK_2 */
@@ -1437,6 +1580,7 @@ nh_game_main(const char *datadir, const char *savedir)
         if (discover)
             You("are in non-scoring discovery mode.");
     }
+    nh_gopt_apply_at_start(); /* 「O」のオプションを環境全体で持つ（2026-12-14） */
     moveloop(resuming);
     nethack_exit(EXIT_SUCCESS);
     return 0;

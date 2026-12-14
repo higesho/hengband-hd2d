@@ -8236,7 +8236,7 @@ int run(const AppOptions &options)
                 }
                 std::vector<std::string> floor_rows;
                 if (frame.minimap.valid()) {
-                    static const char kKindChars[] = " .#+>!m@^~T\"Ls";
+                    static const char kKindChars[] = " .#+>!m@^~T\"LsH";
                     floor_rows.reserve(static_cast<std::size_t>(frame.minimap.height));
                     for (int y = 0; y < frame.minimap.height; ++y) {
                         std::string row(static_cast<std::size_t>(frame.minimap.width), ' ');

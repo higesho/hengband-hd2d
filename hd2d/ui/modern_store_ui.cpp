@@ -15,6 +15,7 @@
 #include <cstring>
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -186,7 +187,10 @@ void ModernStoreUi::sync(const GameFrame &f,bool requested) {
         window_.rows.clear();
         for(const auto &a:window_.actions)if(a.enabled){ModernRow row;row.id="@action:"+a.id;row.label=a.label;row.available=a.enabled;row.price_known=false;window_.rows.push_back(std::move(row));}
         for(size_t i=0;i<window_.content.size();++i) {
-            const auto &block=window_.content[i];std::string heading=block.title;
+            const auto &block=window_.content[i];
+            // term_row（原作の行を桁どおりに置く本文。誕生時の能力値の画面）の題は Term の行番号なので目次にしない。
+            if(block.kind=="term_row")continue;
+            std::string heading=block.title;
             if(heading.empty()&&block.kind=="heading"&&!block.cells.empty())heading=block.cells.front().text;
             if(!heading.empty()){ModernRow row;row.id="@section:"+std::to_string(i);row.label=heading;row.price_known=false;window_.rows.push_back(std::move(row));}
         }
@@ -1659,6 +1663,63 @@ void ModernStoreUi::draw_message(UiPaint &paint,TextOverlay &text,RectPx area,in
 }
 void ModernStoreUi::draw_content(UiPaint &paint,TextOverlay &text,RectPx area,const std::vector<ModernBlock> &content,int theme,bool follow) const {
     const auto skin=modern_skin(theme);
+    if(!content.empty()&&std::all_of(content.begin(),content.end(),[](const auto &b){return b.kind=="term_row";})) {
+        /*
+         * 原作の行を桁の位置どおりに置く（キャラクター情報。2026-12-14。作り手は
+         * presentation/bridge/modern_content.h の modern_character_sheet_content）。
+         * セル（cells）の label は "桁,色"、block.title は Term の行番号。語を「桁 × 半角の幅」へ置くので、
+         * フォントの字送りに関係なく原作の列がそろう。窓に余りがあれば字を大きくする（最大 1.6 倍）。
+         */
+        if(requested_section_>=0){document_scroll_=0;requested_section_=-1;}
+        struct Word {int row,col,color;const std::string *text;};
+        std::vector<Word> words;int top=INT_MAX,bottom=INT_MIN,columns=80;
+        const int narrow=std::max(1,text.measure("0"));
+        for(const auto &block:content) {
+            const int row=std::atoi(block.title.c_str());
+            for(const auto &cell:block.cells) {
+                const auto comma=cell.label.find(',');if(comma==std::string::npos)continue;
+                const int col=std::atoi(cell.label.c_str()),color=std::atoi(cell.label.c_str()+comma+1);
+                words.push_back({row,col,color&15,&cell.text});top=std::min(top,row);bottom=std::max(bottom,row);
+                columns=std::max(columns,col+(text.measure(cell.text)+narrow-1)/narrow);
+            }
+        }
+        if(words.empty())return;
+        const int rows=bottom-top+1,room=std::max(1,area.w-24),height=std::max(1,area.h-16);
+        float scale=1.f;
+        if(text.layout_scale()==1.f) {
+            scale=std::min({1.6f,float(room)/float(columns*narrow),float(height)/float(rows*(text.cell_h()+4))});
+            scale=std::max(1.f,std::floor(scale*20.f)/20.f);
+        }
+        const bool sized=scale>1.f;
+        const int cw=sized?std::max(1,text.measure_sized("0",scale)):narrow;
+        const int lh=(sized?text.cell_h_sized(scale):text.cell_h())+4;
+        const int visible=std::max(1,height/lh);
+        document_max_scroll_=std::max(0,rows-visible);
+        document_scroll_=std::clamp(document_scroll_,0,document_max_scroll_);
+        const int x0=area.x+std::max(12,(area.w-columns*cw)/2),y0=area.y+8-document_scroll_*lh;
+        const auto ink=[&](int index){
+            if(index==0)return skin.text;
+            // 暗い灰色（TERM_L_DARK＝持っていない耐性の行）は暗い地で読めないので、窓の控えめな字の色にする。
+            if(index==8&&!(theme==1&&!panel_transparent()))return skin.muted;
+            const auto rgb=term_color_to_rgb(std::uint8_t(index));
+            auto color=skin.text;
+            const float k=(theme==1&&!panel_transparent())?.55f:1.f;
+            if(theme==1&&!panel_transparent()&&(index==1||index==9))return skin.text;
+            color.r=rgb.r/255.f*k;color.g=rgb.g/255.f*k;color.b=rgb.b/255.f*k;return color;
+        };
+        for(const auto &word:words) {
+            const int x=x0+word.col*cw,y=y0+(word.row-top)*lh;
+            if(y<area.y+4||y+lh>area.y+area.h-4)continue;
+            const int limit=area.x+area.w-8-x;if(limit<=0)continue;
+            const int drawn=sized?text.draw_sized(x,y,*word.text,ink(word.color),scale,limit):text.draw(x,y,*word.text,ink(word.color),limit);
+            content_trace_.push_back({{x,y,std::max(1,drawn),lh},*word.text,false,""});
+        }
+        if(document_max_scroll_>0) {
+            const int thumb=std::max(12,area.h*visible/rows);
+            paint.rect({area.x+area.w-5,area.y+(area.h-thumb)*document_scroll_/document_max_scroll_,3,thumb},skin.trim);
+        }
+        return;
+    }
     if(content.size()>1&&content.front().kind=="table_header"&&std::all_of(content.begin()+1,content.end(),[](const auto &b){return b.kind=="table_row";})) {
         if(requested_section_>=0){document_scroll_=0;requested_section_=-1;}
         const int count=int(content.front().cells.size());if(count<2)return;
@@ -2009,7 +2070,10 @@ void ModernStoreUi::draw_dialog(UiPaint &p,TextOverlay &t,const UiLayout &l,cons
 RectPx ModernStoreUi::choice_list_rect(const UiLayout &layout) const {
     auto box=panel(layout);const int extra=window_.subtitle.empty()?0:(box.h<360?10:22),gap=box.h<360?4:8;
     const int top=box.y+54+extra,bottom=input_rect(layout).y-message_height_-gap;
-    const int share=paired_allocation(window_)?46:(birth_layout_?34:55);
+    // 左の一覧の幅は窓の種類によらず 36% にそろえる（2026-12-14。決めたこと「枠の左右の位置がバラバラで右側の枠が足らない。
+    // 枠の比率をある程度固定して左をせまめに」）。以前は 55%（ふつう）・34%（誕生時）だった。右は原作の 80 桁の画面を写すので広く取る。
+    // 能力値の割り振り（-/+ の 2 列を左に並べる）だけは幅が要るので 46% のまま。
+    const int share=paired_allocation(window_)?46:36;
     return {box.x+16,top,(box.w-48)*share/100,std::max(36,bottom-top)};
 }
 RectPx ModernStoreUi::draw_venue_header(UiPaint &paint,TextOverlay &text,RectPx area,int theme) const {

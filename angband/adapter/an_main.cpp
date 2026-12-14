@@ -3516,6 +3516,7 @@ GameFrame build_frame()
     frame.awaiting_command = an_awaiting_command() != 0;
     frame.menu_open = an_menu_open() != 0;
     frame.pre_game_menu = !an_character_generated();
+    an_sync_global_options(); //!< 「=」のオプションを環境全体で持つ（2026-12-14。an_bootstrap.c）
 
     /*
      * AH-32の直し（2026-09-25）。以前は

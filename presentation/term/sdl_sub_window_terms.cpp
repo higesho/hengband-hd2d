@@ -194,6 +194,15 @@ int clamp_int(int v, int lo, int hi)
  */
 constexpr const char *kSidecarSuffix = ".sdl2panels";
 
+/*!
+ * @brief セーブごとの構成を使うか。**2026-12-14 から使わない**（決めたこと「オプション設定はセーブデータ単位ではなく
+ * 環境全体で保存できるようにして」。サブパネルの配置も対象と決めた）。
+ * @details 使わないとき、配置は画面側の cfg（`hd2d-<コア>.cfg` の `sub_panel*_kind`。環境全体で 1 つ）だけで決まる。
+ * セーブの読み込みでウィンドウ・フラグが変わっても、`apply_kind()` が配置どおりに塗り直す。
+ * 前に作られた `<セーブ>.sdl2panels` は読まず、消しもしない（ロード一覧からは前と同じく外れる）。
+ */
+constexpr bool kPerSaveSubPanels = false;
+
 //! 直近に読んだ／書いたセーブのパス。空ならまだセーブが決まっていない。
 std::string g_sidecar_path;
 //! そのファイルに入っている値。これと**実効値**が食い違ったら書き出す。
@@ -313,6 +322,9 @@ void save_sidecar(const std::string &path, const SdlUiOptions &opts)
  */
 void load_savefile_config(SdlUiOptions &opts)
 {
+    if (!kPerSaveSubPanels) {
+        return;
+    }
     const std::string path = current_sidecar_path();
     if (path.empty() || (path == g_sidecar_path)) {
         return; // セーブ未確定（オープニング）か、同じセーブのまま
@@ -338,6 +350,9 @@ void load_savefile_config(SdlUiOptions &opts)
  */
 void save_savefile_config(const SdlUiOptions &opts)
 {
+    if (!kPerSaveSubPanels) {
+        return;
+    }
     if (!g_sidecar_valid || g_sidecar_path.empty()) {
         return;
     }

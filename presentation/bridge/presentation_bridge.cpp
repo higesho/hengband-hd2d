@@ -104,6 +104,15 @@
 #include "view/display-messages.h"
 #include "view/display-symbol.h"
 #include "world/world.h"
+#include "game-option/game-option-page.h" //!< 環境全体のオプション（誕生時と隠しの頁を除く）
+#include "game-option/option-types-table.h"
+#include "game-option/option-flags.h"
+#include "io/files-util.h" //!< ANGBAND_DIR_USER
+#ifdef TANGBAND
+#include "system/redrawing-flags-updater.h" //!< 短愚の原作は変愚より古く、再描画の旗はこちら（DeferredUpdateRequests が無い）
+#else
+#include "system/deferred-update-requests.h"
+#endif
 
 #include "term/z-term.h"
 
@@ -115,6 +124,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -1053,6 +1065,8 @@ void fill_minimap(GameFrame &frame, PlayerType *player, const FloorType *floor)
         return;
     }
     auto &mm = frame.minimap;
+    //! 広域マップでは地面（床として送る所）を草の色で塗る（2026-12-14。決めたこと「地面が青はわかりにくい」→ 草の緑・広域マップだけ）。
+    const bool wild_mode = AngbandWorld::get_instance().is_wild_mode();
     mm.width = floor->width;
     mm.height = floor->height;
     mm.kinds.assign(static_cast<size_t>(mm.width) * static_cast<size_t>(mm.height),
@@ -1108,7 +1122,10 @@ void fill_minimap(GameFrame &frame, PlayerType *player, const FloorType *floor)
             if (known) {
                 // 見た目の地形（MIMIC）で判定する。隠し扉は花崗岩として出すのが正しい。
                 const auto &terrain = grid.get_terrain(TerrainKind::MIMIC);
-                if (terrain.flags.has(TerrainCharacteristics::STAIRS)) {
+                if (terrain.flags.has(TerrainCharacteristics::TOWN)) {
+                    //! 広域マップの町（2026-12-14。決めたこと「街も表示させて」）。原作は町を床と同じに置くので、ここで分ける。
+                    kind = MinimapKind::Town;
+                } else if (terrain.flags.has(TerrainCharacteristics::STAIRS)) {
                     kind = MinimapKind::Stairs;
                 } else if (terrain.flags.has(TerrainCharacteristics::DOOR)) {
                     kind = MinimapKind::Door;
@@ -1121,6 +1138,19 @@ void fill_minimap(GameFrame &frame, PlayerType *player, const FloorType *floor)
                     kind = terrain.flags.has(TerrainCharacteristics::MOUNTAIN)
                         ? MinimapKind::Mountain
                         : MinimapKind::Wall;
+                } else if (terrain.flags.has(TerrainCharacteristics::WATER)) {
+                    /*
+                     * 水は床と分けて送る（2026-11-25）。全体マップで海が床と同じ色になり、陸の形が分からなかった
+                     * （遊ぶ人「全体マップに移動した際のミニマップが海を反映できていない」）。役割は床と同じ（`MinimapKind::Water` の注記）。
+                     */
+                    kind = MinimapKind::Water;
+                } else if (terrain.flags.has(TerrainCharacteristics::LAVA)) {
+                    //! 溶岩・森も床と分けて送る（2026-12-14。広域マップのミニマップで森と溶岩が草地と同じ色だった）。役割は床と同じ。
+                    kind = MinimapKind::Lava;
+                } else if (terrain.flags.has(TerrainCharacteristics::TREE)) {
+                    kind = MinimapKind::Tree;
+                } else if (wild_mode) {
+                    kind = MinimapKind::Grass;
                 }
             }
             // 床のアイテムは照明下のみ（cells 側の object_id と同条件）。
@@ -4535,6 +4565,223 @@ bool locate_panel_center(int &cx, int &cy)
 
 } // namespace
 
+namespace {
+
+/*!
+ * @name 「=」のオプションを環境全体で持つ（2026-12-14）
+ * @details 決めたこと「オプション設定はセーブデータ単位ではなく環境全体で保存できるようにして」。
+ * 原作はオプションをセーブへ書く（`save/info-writer.cpp` の `wr_options`）。**セーブの形は変えず**、
+ * `lib/user/hd2d-options.txt`（`ANGBAND_DIR_USER`）に共通の値を置き、遊び始めにセーブの値へ上書きする。
+ *
+ * 対象（決めたこと「誕生時とチート以外」）:
+ * - `option_info` のうち、頁が誕生時（`BIRTH`）と隠し（`HIDE`。スコアの送信）でないもの
+ * - 「=」で変えられる数の設定: 基本ウェイト量・低ヒットポイント警告・低魔力警告・自動セーブ（`autosave_l`・`autosave_t`・`autosave_freq`）
+ * - チートのオプション（`cheat_info`）は対象外。ウィンドウ・フラグはサブパネルの配置に従う
+ *   （`presentation/term/sdl_sub_window_terms.cpp`。配置は画面側の cfg に環境全体で残る）。
+ *
+ * 流れ:
+ * - 遊び始め（`character_generated` が立った最初のフレーム）:
+ *   - 共通のファイルが無い → いまの値で作る（最初に遊んだキャラクターの設定を引き継ぐ）。
+ *   - ロードしたキャラクター → 共通のファイルの値をセーブの値へ上書きする。
+ *   - 新しいキャラクター（誕生の間に `creating_savefile` が立っていた。原作は遊び始める前の reset_world_info で下ろすので、遊び始めには見えない）→ 誕生の間に「=」で変えた項目はその値を残し、
+ *     変えていない項目は共通の値にする（誕生の始めの値と比べる）。
+ * - 遊んでいる間に値が変わったら（「=」で変えた）共通のファイルへ書く。セーブにも原作どおり書かれる。
+ * @{
+ */
+using GlobalOptionValues = std::map<std::string, int>;
+
+struct GlobalOptionState {
+    bool playing = false; //!< 遊び始めの処理を済ませた
+    bool birth_seen = false; //!< 誕生の始めの値を取った
+    GlobalOptionValues at_birth; //!< 誕生の始めの値
+    GlobalOptionValues expected; //!< 最後に適用した／書いた値
+};
+GlobalOptionState g_global_options;
+
+bool is_global_option(const GameOption &option)
+{
+    return option.page && (*option.page != GameOptionPage::BIRTH) && (*option.page != GameOptionPage::HIDE);
+}
+
+std::filesystem::path global_options_path()
+{
+    return ANGBAND_DIR_USER / "hd2d-options.txt";
+}
+
+GlobalOptionValues current_global_options()
+{
+    GlobalOptionValues out;
+    for (const auto &option : option_info) {
+        if (is_global_option(option)) {
+            out["option." + option.text] = *option.value ? 1 : 0;
+        }
+    }
+    out["delay_factor"] = delay_factor;
+    out["hitpoint_warn"] = hitpoint_warn;
+    out["mana_warn"] = mana_warn;
+    out["autosave_l"] = autosave_l ? 1 : 0;
+    out["autosave_t"] = autosave_t ? 1 : 0;
+    out["autosave_freq"] = autosave_freq;
+    return out;
+}
+
+void apply_global_options(const GlobalOptionValues &values)
+{
+    const auto value_of = [&](const std::string &key, int &out) {
+        const auto found = values.find(key);
+        if (found == values.end()) {
+            return false;
+        }
+        out = found->second;
+        return true;
+    };
+    for (auto &option : option_info) {
+        int value = 0;
+        if (!is_global_option(option) || !value_of("option." + option.text, value)) {
+            continue;
+        }
+        *option.value = value != 0;
+        if (value != 0) {
+            g_option_flags[option.flag_position] |= (1UL << option.offset);
+        } else {
+            g_option_flags[option.flag_position] &= ~(1UL << option.offset);
+        }
+    }
+    int value = 0;
+    if (value_of("delay_factor", value)) {
+        delay_factor = std::clamp(value, 0, 1000); // 「=」の D と同じ範囲（cmd-gameoption.cpp の input_integer(…, 0, 1000, …)）
+    }
+    if (value_of("hitpoint_warn", value)) {
+        hitpoint_warn = static_cast<byte>(std::clamp(value, 0, 9));
+    }
+    if (value_of("mana_warn", value)) {
+        mana_warn = static_cast<byte>(std::clamp(value, 0, 9));
+    }
+    if (value_of("autosave_l", value)) {
+        autosave_l = value != 0;
+    }
+    if (value_of("autosave_t", value)) {
+        autosave_t = value != 0;
+    }
+    if (value_of("autosave_freq", value)) {
+        autosave_freq = static_cast<int16_t>(std::clamp(value, 0, 25000));
+    }
+    // 見え方のオプション（地図の表示など）を次の描画で効かせる。
+#ifdef TANGBAND
+    RedrawingFlagsUpdater::get_instance().set_flags({ MainWindowRedrawingFlag::MAP, MainWindowRedrawingFlag::EQUIPPY });
+#else
+    DeferredUpdateRequests::get_instance().set_flags({ MainWindowRedrawingFlag::MAP, MainWindowRedrawingFlag::EQUIPPY });
+#endif
+}
+
+bool read_global_options(GlobalOptionValues &out)
+{
+    std::ifstream in(global_options_path());
+    if (!in) {
+        return false;
+    }
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.empty() || line[0] == '#') {
+            continue;
+        }
+        const auto eq = line.find('=');
+        if (eq == std::string::npos || eq == 0) {
+            continue;
+        }
+        out[line.substr(0, eq)] = std::atoi(line.c_str() + eq + 1);
+    }
+    return !out.empty();
+}
+
+void write_global_options(const GlobalOptionValues &values)
+{
+    std::error_code ec;
+    const auto path = global_options_path();
+    auto temporary = path;
+    temporary += ".new";
+    {
+        std::ofstream out(temporary, std::ios::trunc);
+        if (!out) {
+            return; // 書けないなら諦める（ゲームは続けられる）
+        }
+        out << "# HD2D: environment-wide options (written automatically; birth and cheat options stay in each save)\n";
+        for (const auto &[key, value] : values) {
+            out << key << '=' << value << '\n';
+        }
+    }
+    std::filesystem::rename(temporary, path, ec);
+    if (ec) {
+        std::filesystem::remove(path, ec);
+        std::filesystem::rename(temporary, path, ec);
+    }
+    std::fprintf(stderr, "[options] wrote environment-wide options: %zu entries\n", values.size());
+}
+
+/*!
+ * @brief フレームごとに呼ぶ（`Bridge::capture`）。コアのスレッドで動く。
+ */
+void sync_global_options(bool character_generated, bool is_dead)
+{
+    auto &state = g_global_options;
+    const auto &world = AngbandWorld::get_instance();
+    if (!character_generated || is_dead) {
+        if (state.playing) {
+            state = GlobalOptionState{};
+        }
+        if (!character_generated && world.creating_savefile && !state.birth_seen) {
+            state.at_birth = current_global_options();
+            state.birth_seen = true;
+        }
+        return;
+    }
+    if (!state.playing) {
+        state.playing = true;
+        GlobalOptionValues stored;
+        auto values = current_global_options();
+        if (!read_global_options(stored)) {
+            write_global_options(values);
+        } else {
+            for (auto &[key, value] : values) {
+                const auto found = stored.find(key);
+                if (found == stored.end()) {
+                    continue; // 共通のファイルに無い項目（版が上がって増えた）はセーブの値のまま
+                }
+                const auto birth = state.at_birth.find(key);
+                const bool changed_in_birth = state.birth_seen && (birth != state.at_birth.end()) && (birth->second != value);
+                if (!changed_in_birth) {
+                    value = found->second;
+                }
+            }
+            const auto before = current_global_options();
+            apply_global_options(values);
+            values = current_global_options();
+            int changed = 0;
+            for (const auto &[key, value] : values) {
+                const auto old = before.find(key);
+                changed += (old == before.end() || old->second != value) ? 1 : 0;
+            }
+            std::fprintf(stderr, "[options] applied environment-wide options: %d changed (new character: %s)\n", changed, state.birth_seen ? "yes" : "no");
+            if (values != stored) {
+                write_global_options(values);
+            }
+        }
+        state.expected = values;
+        return;
+    }
+    auto values = current_global_options();
+    if (values != state.expected) {
+        write_global_options(values);
+        state.expected = std::move(values);
+    }
+}
+/*! @} */
+
+} // namespace
+
 GameFrame Bridge::capture(PlayerType *player)
 {
     /*
@@ -4607,6 +4854,7 @@ GameFrame Bridge::capture(PlayerType *player)
     frame.menu_open = (AngbandWorld::get_instance().character_icky_depth > 0)
         || is_dead || !character_generated;
     frame.pre_game_menu = !character_generated || is_dead;
+    sync_global_options(character_generated, is_dead); //!< 「=」のオプションを環境全体で持つ（2026-12-14）
     // 死亡・引退のあとの画面（題や phase を誕生と分ける。修-10）。
     frame.game_over = character_generated && is_dead;
     apply_native_targeting_frame(frame);

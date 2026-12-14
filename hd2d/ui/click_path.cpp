@@ -34,6 +34,7 @@ bool minimap_walkable(const MinimapSnapshot &map, int gx, int gy)
     case MinimapKind::Grass:
     case MinimapKind::Lava:
     case MinimapKind::Snow:
+    case MinimapKind::Town:
         return true;
     case MinimapKind::Monster:
         /*

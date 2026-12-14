@@ -156,6 +156,11 @@ int sq_message_text(int age, char *out, int cap);
 
 /*! @brief ゲームが始まっているか（`character_generated`）。 */
 int sq_character_generated(void);
+/*!
+ * @brief 「=」のオプションを環境全体で持つ（2026-12-14）。`capture_frame` がフレームごとに呼ぶ。
+ * @details 共通のファイルは `lib/user/hd2d-options.txt`。誕生時とチートのオプションは対象外。実装は `sq_shim.c` の末尾。
+ */
+void sq_sync_global_options(void);
 
 /*!
  * @brief 品書き（`get_item()` の一覧）を**出だしから見えるようにする**。

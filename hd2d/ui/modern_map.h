@@ -21,6 +21,7 @@ inline PaintColor modern_map_color(MinimapKind kind) {
     case MinimapKind::Grass:return {.26f,.5f,.3f,1};
     case MinimapKind::Lava:return {.9f,.25f,.1f,1};
     case MinimapKind::Snow:return {.79f,.87f,.92f,1};
+    case MinimapKind::Town:return {1,.78f,.25f,1}; // 階段が紫なので、この窓では町を琥珀色にする
     default:return {.025f,.04f,.065f,1};
     }
 }

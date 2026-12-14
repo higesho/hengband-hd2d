@@ -89,7 +89,7 @@ inline bool decode_modern_window(const nlohmann::json &j,ModernWindow &out) {
             if(j.contains("input_ready"))w.input_ready=j["input_ready"].get<bool>();
             w.message_only=j.at("message_only").get<bool>();w.text_ascii_only=j.at("text_ascii_only").get<bool>();
             size_t bytes=0,cells=0;
-            const std::set<std::string> kinds{"paragraph","heading","fields","grid","table_header","table_row","stat_values","links","code","swatch","group_list","cards"};
+            const std::set<std::string> kinds{"paragraph","heading","fields","grid","table_header","table_row","stat_values","links","code","swatch","group_list","cards","term_row"};
             for(const auto &b:j["content"]) {
                 ModernBlock block;block.kind=str(b.at("kind"),32);if(b.contains("title"))block.title=str(b["title"]);
                 if(!kinds.count(block.kind)||!b.at("cells").is_array()||b.at("cells").size()>128)return false;

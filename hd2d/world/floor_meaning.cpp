@@ -35,6 +35,7 @@ bool is_open_kind(std::uint8_t kind)
     case MinimapKind::Grass:
     case MinimapKind::Lava:
     case MinimapKind::Snow:
+    case MinimapKind::Town:
         // 歩ける地形の細別（FH-09）。色を分けただけで、開けている意味は Floor のまま。
         // ここで閉じると Frox の町（草が大半）が「壁の塊」と読まれて敷地の判定が崩れる。
         return true;

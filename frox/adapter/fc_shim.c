@@ -1371,7 +1371,10 @@ int fc_read_minimap(unsigned char *out, int cap)
 
             kind = FC_MM_FLOOR;
             if (known) {
-                if (have_flag(f_ptr->flags, FF_STAIRS) || have_flag(f_ptr->flags, FF_ENTRANCE)
+                if (have_flag(f_ptr->flags, FF_TOWN)) {
+                    /* 広域マップの町（原作は床と同じに置く）（2026-12-14。決めたこと「統合版で広域マップのあるコアは同じ仕様にして」——変愚と同じく水・森・溶岩・町を分け、広域マップでは地面を草の色で送る）。 */
+                    kind = FC_MM_TOWN;
+                } else if (have_flag(f_ptr->flags, FF_STAIRS) || have_flag(f_ptr->flags, FF_ENTRANCE)
                     || have_flag(f_ptr->flags, FF_QUEST_ENTER)) {
                     kind = FC_MM_STAIRS;
                 } else if (have_flag(f_ptr->flags, FF_DOOR)) {
@@ -1396,6 +1399,10 @@ int fc_read_minimap(unsigned char *out, int cap)
                     kind = FC_MM_SNOW;
                 } else if ((feat == feat_grass) || (feat == feat_flower)) {
                     /* 草には旗が無い（`FF_GRASS` は存在しない）。番号で見る。 */
+                    kind = FC_MM_GRASS;
+                } else if (p_ptr->wild_mode || world_map_overview_active) {
+                    /* 広域マップでは残りの地面（土・砂漠・道）も草の色で送る（変愚と同じ仕様）。
+                     * Frox の「<」は広域マップを見るだけの画面（`do_cmd_world_map`）で、`wild_mode` は立たないので両方を見る。 */
                     kind = FC_MM_GRASS;
                 }
             }
@@ -4611,4 +4618,248 @@ int fc_status_selftest(char *err, int cap, int *checked)
 #undef FC_ST_KEY
 #undef FC_ST_FAIL
     return fails;
+}
+
+/*
+ * ============================================================
+ * 「=」のオプションを環境全体で持つ（2026-12-14）
+ * ============================================================
+ * 決めたこと「オプション設定はセーブデータ単位ではなく環境全体で保存できるようにして」。
+ * 原作はオプションをセーブへ書く（save.c の wr_options）。セーブの形は変えず、
+ * lib/user/hd2d-options.txt（ANGBAND_DIR_USER）に共通の値を置き、遊び始めにセーブの値へ上書きする。
+ * 変愚・短愚の単体版の presentation/bridge/presentation_bridge.cpp の sync_global_options と同じ決まり。
+ *
+ * 対象（決めたこと「誕生時とチート以外」）:
+ * - option_info[] のうち頁が誕生時（OPT_PAGE_BIRTH）でも 0 でもないもの
+ * - 「=」の数の設定: 基本ウェイト量・低ヒットポイント警告・低魔力警告・自動セーブ
+ * - チートのオプション（cheat_info[]）とウィンドウ・フラグは対象外（サブパネルは画面側の cfg が環境全体で持つ）
+ *
+ * 流れ:
+ * - 遊び始め（character_generated が立った最初のフレーム）:
+ *   共通のファイルが無ければいまの値で作る。ロードしたキャラクターは共通の値で上書きする。
+ *   新しいキャラクター（character_loaded が偽）は、誕生の間に「=」で変えた項目だけ残し、他は共通の値にする。
+ * - 遊んでいる間に値が変わったら（「=」で変えた）共通のファイルへ書く。
+ * 文字列のリテラルは ASCII だけにする（Android の変換ツリーが日本語のリテラルを翻すため）。
+ */
+#define FC_GOPT_MAX 320
+
+typedef struct fc_gopt
+{
+    char key[64];
+    int value;
+} fc_gopt;
+
+typedef struct fc_gopt_set
+{
+    int count;
+    fc_gopt items[FC_GOPT_MAX];
+} fc_gopt_set;
+
+static int fc_gopt_playing = 0;
+static int fc_gopt_birth_seen = 0;
+static fc_gopt_set fc_gopt_at_birth;
+static fc_gopt_set fc_gopt_expected;
+
+static void fc_gopt_put(fc_gopt_set *set, const char *key, int value)
+{
+    int i;
+    for (i = 0; i < set->count; i++)
+    {
+        if (strcmp(set->items[i].key, key) == 0)
+        {
+            set->items[i].value = value;
+            return;
+        }
+    }
+    if (set->count >= FC_GOPT_MAX) return;
+    my_strcpy(set->items[set->count].key, key, sizeof(set->items[set->count].key));
+    set->items[set->count].value = value;
+    set->count++;
+}
+
+static const fc_gopt *fc_gopt_find(const fc_gopt_set *set, const char *key)
+{
+    int i;
+    for (i = 0; i < set->count; i++)
+    {
+        if (strcmp(set->items[i].key, key) == 0) return &set->items[i];
+    }
+    return NULL;
+}
+
+static bool fc_gopt_same(const fc_gopt_set *a, const fc_gopt_set *b)
+{
+    int i;
+    if (a->count != b->count) return FALSE;
+    for (i = 0; i < a->count; i++)
+    {
+        const fc_gopt *other = fc_gopt_find(b, a->items[i].key);
+        if (!other || other->value != a->items[i].value) return FALSE;
+    }
+    return TRUE;
+}
+
+static bool fc_gopt_is_global(const option_type *option)
+{
+    return (option->o_page != 0) && (option->o_page != OPT_PAGE_BIRTH);
+}
+
+static void fc_gopt_current(fc_gopt_set *out)
+{
+    int i;
+    char key[64];
+    out->count = 0;
+    for (i = 0; option_info[i].o_desc; i++)
+    {
+        if (!option_info[i].o_var || !option_info[i].o_text || !fc_gopt_is_global(&option_info[i])) continue;
+        strnfmt(key, sizeof(key), "option.%s", option_info[i].o_text);
+        fc_gopt_put(out, key, *option_info[i].o_var ? 1 : 0);
+    }
+    fc_gopt_put(out, "delay_factor", delay_factor);
+    fc_gopt_put(out, "hitpoint_warn", hitpoint_warn);
+    fc_gopt_put(out, "mana_warn", mana_warn);
+    fc_gopt_put(out, "autosave_l", autosave_l ? 1 : 0);
+    fc_gopt_put(out, "autosave_t", autosave_t ? 1 : 0);
+    fc_gopt_put(out, "autosave_freq", autosave_freq);
+}
+
+static int fc_gopt_clamp(int value, int lo, int hi)
+{
+    return (value < lo) ? lo : ((value > hi) ? hi : value);
+}
+
+static void fc_gopt_apply(const fc_gopt_set *values)
+{
+    int i;
+    char key[64];
+    const fc_gopt *found;
+    for (i = 0; option_info[i].o_desc; i++)
+    {
+        if (!option_info[i].o_var || !option_info[i].o_text || !fc_gopt_is_global(&option_info[i])) continue;
+        strnfmt(key, sizeof(key), "option.%s", option_info[i].o_text);
+        found = fc_gopt_find(values, key);
+        if (!found) continue;
+        *option_info[i].o_var = found->value ? TRUE : FALSE;
+        if (found->value) option_flag[option_info[i].o_set] |= (1UL << option_info[i].o_bit);
+        else option_flag[option_info[i].o_set] &= ~(1UL << option_info[i].o_bit);
+    }
+    if ((found = fc_gopt_find(values, "delay_factor")) != NULL) delay_factor = (byte)fc_gopt_clamp(found->value, 0, 9);
+    if ((found = fc_gopt_find(values, "hitpoint_warn")) != NULL) hitpoint_warn = (byte)fc_gopt_clamp(found->value, 0, 9);
+    if ((found = fc_gopt_find(values, "mana_warn")) != NULL) mana_warn = (byte)fc_gopt_clamp(found->value, 0, 9);
+    if ((found = fc_gopt_find(values, "autosave_l")) != NULL) autosave_l = found->value ? TRUE : FALSE;
+    if ((found = fc_gopt_find(values, "autosave_t")) != NULL) autosave_t = found->value ? TRUE : FALSE;
+    if ((found = fc_gopt_find(values, "autosave_freq")) != NULL) autosave_freq = autosave_freq_normalize((s16b)fc_gopt_clamp(found->value, 0, 32767));
+    /* 見え方のオプション（地図の表示など）を次の描画で効かせる */
+    p_ptr->redraw |= (PR_MAP | PR_EQUIPPY);
+}
+
+static void fc_gopt_path(char *buf, size_t size)
+{
+    path_build(buf, size, ANGBAND_DIR_USER, "hd2d-options.txt");
+}
+
+static bool fc_gopt_read(fc_gopt_set *out)
+{
+    char path[1024];
+    char line[256];
+    FILE *fp;
+    out->count = 0;
+    fc_gopt_path(path, sizeof(path));
+    fp = fopen(path, "r");
+    if (!fp) return FALSE;
+    while (fgets(line, sizeof(line), fp))
+    {
+        char *eq;
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        if (!line[0] || line[0] == '#') continue;
+        eq = strchr(line, '=');
+        if (!eq || eq == line) continue;
+        *eq = '\0';
+        fc_gopt_put(out, line, atoi(eq + 1));
+    }
+    fclose(fp);
+    return out->count > 0;
+}
+
+static void fc_gopt_write(const fc_gopt_set *values)
+{
+    char path[1024];
+    char temporary[1040];
+    FILE *fp;
+    int i;
+    fc_gopt_path(path, sizeof(path));
+    strnfmt(temporary, sizeof(temporary), "%s.new", path);
+    fp = fopen(temporary, "w");
+    if (!fp) return; /* 書けないなら諦める（ゲームは続けられる） */
+    fprintf(fp, "# HD2D: environment-wide options (written automatically; birth and cheat options stay in each save)\n");
+    for (i = 0; i < values->count; i++) fprintf(fp, "%s=%d\n", values->items[i].key, values->items[i].value);
+    fclose(fp);
+    remove(path);
+    rename(temporary, path);
+    fprintf(stderr, "[options] wrote environment-wide options: %d entries\n", values->count);
+}
+
+/* フレームごとに呼ぶ（fc_frame.cpp の capture_frame）。コアのスレッドで動く。 */
+void fc_sync_global_options(void)
+{
+    static fc_gopt_set values;
+    static fc_gopt_set stored;
+    static fc_gopt_set before;
+    int i;
+    if (!character_generated || p_ptr->is_dead)
+    {
+        if (fc_gopt_playing)
+        {
+            fc_gopt_playing = 0;
+            fc_gopt_birth_seen = 0;
+        }
+        if (!character_generated && !character_loaded && !fc_gopt_birth_seen)
+        {
+            fc_gopt_current(&fc_gopt_at_birth);
+            fc_gopt_birth_seen = 1;
+        }
+        return;
+    }
+    if (!fc_gopt_playing)
+    {
+        const bool new_character = !character_loaded;
+        fc_gopt_playing = 1;
+        fc_gopt_current(&values);
+        if (!fc_gopt_read(&stored))
+        {
+            fc_gopt_write(&values);
+        }
+        else
+        {
+            int changed = 0;
+            before = values;
+            for (i = 0; i < values.count; i++)
+            {
+                const fc_gopt *found = fc_gopt_find(&stored, values.items[i].key);
+                const fc_gopt *birth = fc_gopt_find(&fc_gopt_at_birth, values.items[i].key);
+                bool changed_in_birth;
+                if (!found) continue; /* 共通のファイルに無い項目はセーブの値のまま */
+                changed_in_birth = new_character && fc_gopt_birth_seen && birth && (birth->value != values.items[i].value);
+                if (!changed_in_birth) values.items[i].value = found->value;
+            }
+            fc_gopt_apply(&values);
+            fc_gopt_current(&values);
+            for (i = 0; i < values.count; i++)
+            {
+                const fc_gopt *old = fc_gopt_find(&before, values.items[i].key);
+                if (!old || old->value != values.items[i].value) changed++;
+            }
+            fprintf(stderr, "[options] applied environment-wide options: %d changed (new character: %s)\n", changed, new_character ? "yes" : "no");
+            if (!fc_gopt_same(&values, &stored)) fc_gopt_write(&values);
+        }
+        fc_gopt_expected = values;
+        return;
+    }
+    fc_gopt_current(&values);
+    if (!fc_gopt_same(&values, &fc_gopt_expected))
+    {
+        fc_gopt_write(&values);
+        fc_gopt_expected = values;
+    }
 }

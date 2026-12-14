@@ -64,6 +64,7 @@ enum class MinimapKind : uint8_t {
     Grass = 11, //!< 草・花
     Lava = 12, //!< 溶岩
     Snow = 13, //!< 雪原・雪解け（Snow castle の床）
+    Town = 14, //!< 広域マップの町（変愚・短愚。2026-12-14）。役割は床と同じで、色だけ分ける
     /*! @} */
 };
 

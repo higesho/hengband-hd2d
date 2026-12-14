@@ -41,6 +41,7 @@ void set_sub_panel_term_cells(int panel, int cols, int rows);
  * @note **キャラクターごとの構成の読み書きもここで行う**。セーブファイルの隣の
  * `<セーブ名>.sdl2panels` が構成の持ち主で、無ければ `sdl2_ui_options.cfg` の値を使い、
  * 変わったら書き出す。コアのセーブ形式は触らない（必守制約 1）。
+ * **2026-12-14 から使っていない**（`kPerSaveSubPanels`。配置は環境全体で画面側の cfg だけが持つ）。
  */
 void fill_sub_panels(GameFrame &frame);
 
