@@ -34,4 +34,34 @@ inline bool ascii_art_screen(const std::vector<std::string> &lines) {
     }
     return roof>=3&&sides>=3&&ground;
 }
+/*!
+ * @brief 行の並びが「遊んでいる画面」（地図。左の状態の欄を含む）かを、字だけで見分ける。
+ * @details 地図の行には、空白を挟まずに長く続く語（壁 `#` と床 `.` などの並び）がある。墓・キャラクター情報・
+ * スコアの表・メニューには、そういう語は無い。空白で切った語のうち、長さ 16 以上で `#` を含み、
+ * 字の 6 割以上が地図の記号（`#` `.` `%` `x` `~` `^` `:` `;` `'` `*`）の語を持つ行が 4 行以上あれば地図とみなす。
+ * 死んだ直後の問い（「画面を保存しますか？」など）は原作では地図の上に出るので、窓の本文に地図の字が
+ * 文書として並んでいた（2026-12-14。短愚の単体版で見つかった）。全コアの共通の入口で本文を空にするのに使う。
+ */
+inline bool main_map_screen(const std::vector<std::string> &lines) {
+    int map_rows=0;
+    for(const auto &line:lines) {
+        bool hit=false;size_t at=0;
+        while(!hit&&at<line.size()) {
+            while(at<line.size()&&line[at]==' ')++at;
+            size_t end=at;while(end<line.size()&&line[end]!=' ')++end;
+            if(end-at>=16) {
+                int mapish=0;bool wall=false;
+                for(size_t i=at;i<end;++i) {
+                    const char c=line[i];
+                    if(c=='#')wall=true;
+                    if(c=='#'||c=='.'||c=='%'||c=='x'||c=='~'||c=='^'||c==':'||c==';'||c=='\''||c=='*')++mapish;
+                }
+                hit=wall&&mapish*10>=static_cast<int>(end-at)*6;
+            }
+            at=end;
+        }
+        if(hit&&++map_rows>=4)return true;
+    }
+    return false;
+}
 }

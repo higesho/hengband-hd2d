@@ -89,6 +89,14 @@ inline int run_tomb_art_checks(const AppOptions &options,const char *directory) 
         presentation::NativeModernMenu menu;menu.set_enabled(true);menu.set_language(c.at("language").get<std::string>());
         menu.set_document_profile(c.at("profile").get<std::string>());menu.set_title(c.at("title").get<std::string>());menu.capture(f);
         f.modern.revision=1;
+        if(c.value("kind",std::string("tomb"))=="map") {
+            // 地図の上の問い。窓にはなるが、本文（地図の字）は空になる。
+            check(!f.modern.stage.empty(),name,"新しい UI の窓にならない");
+            check(f.modern.content.empty()&&f.modern.body.empty(),name,"地図の字が窓の本文に入った");
+            check(presentation::main_map_screen(lines),name,"地図の画面と見分けられない");
+            continue;
+        }
+        check(!presentation::main_map_screen(lines),name,"墓の画面を地図と見分けた");
         // 1. 本文が原作の行を桁どおりに運ぶ
         const auto &content=f.modern.content;
         check(!f.modern.stage.empty(),name,"新しい UI の窓にならない");

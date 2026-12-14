@@ -2784,6 +2784,13 @@ inline void interpret_modern_content_general(const GameFrame &frame,ModernWindow
 inline void interpret_modern_content(const GameFrame &frame,ModernWindow &w,const std::string &profile="generic") {
     interpret_modern_content_general(frame,w,profile);
     if(w.stage.empty()||modern_document_info(frame).active)return;
+    if(w.kind=="dialog"&&!w.message_only&&(frame.pre_game_menu||frame.game_over)&&!frame.menu_term_lines.empty()) {
+        // 地図の上に出た問い（死んだ直後の「画面を保存しますか？」など）。地図の字を本文に並べない（frame/ascii_art.h）。
+        // メッセージだけの窓は本文がメッセージなので消さない。遊んでいる間の窓はアダプタが枠で切って渡すので対象外。
+        std::vector<std::string> texts;texts.reserve(frame.menu_term_lines.size());
+        for(const auto &line:frame.menu_term_lines)texts.push_back(line.text_utf8);
+        if(main_map_screen(texts)){w.content.clear();w.body.clear();return;}
+    }
     const ModernColumnScope column_scope(profile);
     (void)modern_ascii_art_content(frame,w);
 }
