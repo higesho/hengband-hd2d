@@ -29,6 +29,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -260,6 +262,70 @@ bool save_framebuffer_bmp(const std::string &path, int width, int height)
         std::fprintf(stderr, "[hd2d] wrote %s (%dx%d)\n", path.c_str(), width, height);
     }
     SDL_FreeSurface(surface);
+    return ok;
+}
+
+bool divert_death_screen_dump(const GameFrame &frame, presentation::InputEventsMessage &input)
+{
+    if (!frame.prompt.capture_screen) {
+        return false;
+    }
+    bool diverted = false;
+    for (auto &event : input.events) {
+        if ((event.e == "key") && ((event.chr == "y") || (event.chr == "Y"))) {
+            event.chr = "n";
+            diverted = true;
+        } else if ((event.e == "answer") && (event.value == "yes")) {
+            event.value = "no";
+            diverted = true;
+        }
+    }
+    return diverted;
+}
+
+bool save_death_screenshot(int x, int y, int width, int height)
+{
+    if ((width <= 0) || (height <= 0)) {
+        return false;
+    }
+    std::filesystem::path base;
+    if (const char *root = SDL_getenv("HENGBAND_DATA_ROOT"); (root != nullptr) && (*root != '\0')) {
+        base = std::filesystem::u8path(root);
+    }
+#if defined(__ANDROID__)
+    if (base.empty()) {
+        if (const char *ext = SDL_AndroidGetExternalStoragePath(); ext != nullptr) {
+            base = std::filesystem::u8path(ext);
+        }
+    }
+#endif
+    if (base.empty()) {
+        if (char *exe = SDL_GetBasePath(); exe != nullptr) {
+            base = std::filesystem::u8path(exe);
+            SDL_free(exe);
+        }
+    }
+    const std::filesystem::path dir = base / "screenshots";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(_WIN32)
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    char name[64];
+    std::strftime(name, sizeof(name), "death-%Y%m%d-%H%M%S.png", &local);
+    std::vector<unsigned char> pixels(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
+    glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    for (std::size_t i = 3; i < pixels.size(); i += 4) {
+        pixels[i] = 255; //!< 3D の画面は不透明。合成の都合で残るアルファを PNG へ持ち込まない
+    }
+    const auto path_u8 = (dir / name).u8string();
+    const std::string path(path_u8.begin(), path_u8.end());
+    const bool ok = save_rgba_png(path, pixels.data(), width, height);
+    std::fprintf(stderr, "[hd2d] 死んだ瞬間の画面を保存%s: %s\n", ok ? "しました" : "できませんでした", path.c_str());
     return ok;
 }
 

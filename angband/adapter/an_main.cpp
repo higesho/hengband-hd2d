@@ -3526,6 +3526,9 @@ GameFrame build_frame()
     frame.awaiting_command = an_awaiting_command() != 0;
     frame.menu_open = an_menu_open() != 0;
     frame.pre_game_menu = !an_character_generated();
+    // 死んだ後の画面（死亡後のメニュー・「情報」の人物表）。窓の題と、人物表を原作の桁どおりに組む判定（modern_content.h の
+    // modern_character_sheet_content の death_sheet）が使う。2026-12-14。
+    frame.game_over = an_player_dead() != 0;
     an_sync_global_options(); //!< 「=」のオプションを環境全体で持つ（2026-12-14。an_bootstrap.c）
 
     /*

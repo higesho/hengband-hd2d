@@ -299,6 +299,12 @@ struct PromptBar {
     //! true = PromptBar のまま描画し、全画面 Modern ダイアログへ昇格させない。
     bool lightweight{false};
     /*!
+     * @brief 「はい」で、画面側が 3D の画面を画像に保存し、コアへは「いいえ」を送る問い。
+     * @details 死んだ直後の「画面を保存しますか？」（`frame/death_screen_dump.h`）。原作は字の画面をファイルへ書き出すが、
+     * HD2D では死んだ瞬間の 3D の画面を PNG で残す（決めたこと 2026-12-14「3D の画像だけ」）。原作の書き出しは走らせない。
+     */
+    bool capture_screen{false};
+    /*!
      * @brief 元の画面（Term ミラー）の中での行。`< 0` はミラーに出ていない画面。
      * @details 数値入力と同じで、出ている画面（店・建物）では**別窓を出さず
      * `[y/n]` の `y` / `n` にそのまま枠を重ねる**。`choices[i].begin/len` は

@@ -1994,6 +1994,8 @@ int run(const AppOptions &options)
      */
     int vr_board_turn = ((options.vr_board_turn % xr::kBoardTurnCount) + xr::kBoardTurnCount) % xr::kBoardTurnCount;
     bool vr_board_placed = false;
+    //! 死んだ瞬間の 3D の画面を、このフレームの UI を重ねる前に保存する（`divert_death_screen_dump`）。
+    bool death_screenshot_pending = false;
     //! いま据えてある盤が一人称のものか（見せ方を切り替えたら据え直す。§17）。
     bool vr_board_first_person = false;
     /*!
@@ -5154,6 +5156,11 @@ int run(const AppOptions &options)
         if (floor_cutin.blocks_input()) {
             input.events.clear();
         }
+        // 死んだ直後の「画面を保存しますか？」の「はい」は、コアへは「いいえ」で送り、このフレームの 3D の画面を保存する
+        // （`app_support.h` の `divert_death_screen_dump`。下の (e) の前で撮る）。
+        if (divert_death_screen_dump(frame, input)) {
+            death_screenshot_pending = true;
+        }
         if (!input.events.empty()) {
             (void)link.send_input_events(input);
         }
@@ -7487,6 +7494,18 @@ int run(const AppOptions &options)
             xr.blit_mirror(0, 0, 0, screen_w, screen_h);
         }
 
+        /*
+         * 死んだ瞬間の 3D の画面を保存する（「画面を保存しますか？」の「はい」。上の `divert_death_screen_dump`）。
+         * **UI を重ねる前**に撮る——残したいのは地図であって問いの欄ではない。VR は窓の絵が目の絵ではないので撮らない。
+         */
+        if (death_screenshot_pending && !vr_frame_ready) {
+            GLint previous_read = 0;
+            glGetIntegerv(0x8CAA /* GL_READ_FRAMEBUFFER_BINDING */, &previous_read);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            (void)save_death_screenshot(scene_gl_x, scene_gl_y, layout.scene.w, layout.scene.h); //!< 3D の画面の範囲だけ（パネルは写さない）
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previous_read));
+            death_screenshot_pending = false;
+        }
         /*
          * (e) UI（P8）。**下敷き（`paint`）を先に、文字（`text`）を後に流す。**
          * どちらも**ポスト処理は通さない**（合成の後、既定のフレームバッファへ直に描く。

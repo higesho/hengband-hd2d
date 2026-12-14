@@ -1099,6 +1099,7 @@ std::string encode_game_frame(const GameFrame &f)
         }
         put_str(o, "footer_utf8", f.prompt.footer_utf8, def.prompt.footer_utf8);
         put_bool(o, "lightweight", f.prompt.lightweight, def.prompt.lightweight);
+        put_bool(o, "capture_screen", f.prompt.capture_screen, def.prompt.capture_screen);
         put_num(o, "line_index", f.prompt.line_index, def.prompt.line_index);
         put_obj(j, "prompt", std::move(o));
     }
@@ -1676,6 +1677,7 @@ bool decode_game_frame(const std::string &json_text, GameFrame &out, std::string
         if (!rd_str(*o, "text_utf8", f.prompt.text_utf8, err) ||
             !rd_str(*o, "footer_utf8", f.prompt.footer_utf8, err) ||
             !rd_bool(*o, "lightweight", f.prompt.lightweight, err) ||
+            !rd_bool(*o, "capture_screen", f.prompt.capture_screen, err) ||
             !rd_num(*o, "line_index", f.prompt.line_index, err)) {
             return false;
         }
@@ -2313,6 +2315,9 @@ bool game_frames_equal(const GameFrame &a, const GameFrame &b, std::string &firs
     }
     if (a.prompt.lightweight != b.prompt.lightweight) {
         return fail("prompt.lightweight differs");
+    }
+    if (a.prompt.capture_screen != b.prompt.capture_screen) {
+        return fail("prompt.capture_screen differs");
     }
     if (a.prompt.line_index != b.prompt.line_index) {
         return fail(sfmt("prompt.line_index %d != %d", a.prompt.line_index, b.prompt.line_index));

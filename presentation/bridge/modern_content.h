@@ -1974,10 +1974,51 @@ inline bool modern_character_sheet_content(const GameFrame &frame,ModernWindow &
         &&std::any_of(frame.menu_term_lines.begin(),frame.menu_term_lines.end(),[](const auto &line){
             return line.source_row==2&&(line.text_utf8.find("Age")!=std::string::npos||line.text_utf8.find(reinterpret_cast<const char*>(u8"年齢"))!=std::string::npos);
         });
-    if(sil_sheet) {
+    /*
+     * 死んだ後のキャラクター詳細（墓の後。変愚・短愚なら show_death_info が「C」と同じ display_player を描き、23 行目に
+     * 「キーを押すとさらに情報が続きます」を出す。2026-12-14。気づいたこと「死亡時の最終ステータスが崩れている」）。
+     * 「C」と違って操作（c・f・h）の案内が無く、死んだ後なので pre_game_menu も立つため、上の 2 つにも下の「C」にも当たらない。
+     * 1〜8 行目に「種族」（Race）と、「性別」（Sex）・「職業」（Class）・「家:」（House）のどれかがある表で見分ける
+     * （幻想蛮怒の表には年齢が無い。Angband の「情報」・Sil-Q の「人物表を見る」・Umoria の「記録を画面に出す」も同じ形）。案内の行（22 行目から下）と 0 行目は本文に入れない。
+     */
+    const bool death_sheet=!birth_sheet&&!sil_sheet&&frame.game_over&&w.kind=="dialog"&&w.stage=="detail"
+        &&[&]{
+            bool race=false,other=false;
+            const auto has=[](const std::string &text,const char8_t *ja,const char *en){
+                return text.find(reinterpret_cast<const char*>(ja))!=std::string::npos||text.find(en)!=std::string::npos;
+            };
+            for(const auto &line:frame.menu_term_lines) {
+                if(line.source_row<1||line.source_row>8)continue;
+                const auto &text=line.text_utf8;
+                race=race||has(text,u8"種族","Race");
+                // 変愚の系統・Umoria は性別、Angband は職業、Sil-Q は家（House）が同じ欄にある。
+                // Sil-Q の見出しはコロンが無い（files.c の display_player_xtra_info の put_str("House", 4, 1)）ので、Sil-Q に限って「家」だけで見る。
+                other=other||has(text,u8"性別","Sex")||has(text,u8"職業","Class")||(profile=="sil"&&has(text,u8"家","House"));
+            }
+            return race&&other;
+        }();
+    /*
+     * Sil-Q の死亡後の「人物表を見る」の 2・3 ページ目（files.c の show_info が show_equip・show_inven を描き、0 行目に
+     * 「You are using:」「You are carrying:」を出す。2026-12-14）。一般の組み立ては 7 行目までしか「見出し: 値」の行と
+     * 見ないので、8 行目からの装備（上着・逆手・頭…）が 1 つの段落につながっていた。人物表と同じく原作の桁どおりに置く。
+     */
+    std::string sil_items_title;
+    if(!birth_sheet&&!sil_sheet&&!death_sheet&&profile=="sil"&&frame.game_over&&w.kind=="dialog"&&w.stage=="detail")
+        for(const auto &line:frame.menu_term_lines) {
+            if(line.source_row!=0)continue;
+            const auto head=modern_trim(line.text_utf8);
+            for(const char *name:{"You are using:","You are carrying:",reinterpret_cast<const char*>(u8"身に着けていたもの:"),reinterpret_cast<const char*>(u8"持っていたもの:")})
+                if(head==name)sil_items_title=modern_trim(head.substr(0,head.size()-1));
+        }
+    const bool sil_items=!sil_items_title.empty();
+    if(sil_items) {
+        w.title=sil_items_title;w.content_type="character";
+    } else if(sil_sheet) {
         // アダプタ（silq/adapter/sq_menu.cpp）は各選択肢の説明に人物表の字を丸ごと入れている。画面は選んだ行の説明があれば
         // 本文より先にそれを段落で描くので、説明を外して下の桁どおりの本文を描かせる。
         for(auto &row:w.rows)row.description.clear();
+    } else if(death_sheet) {
+        w.content_type="character";
     } else if(birth_sheet) {
         int fields=0;
         for(const auto &block:w.content)if(block.kind=="fields")fields+=int(block.cells.size());
@@ -2032,7 +2073,8 @@ inline bool modern_character_sheet_content(const GameFrame &frame,ModernWindow &
     for(const auto &line:frame.menu_term_lines) {
         const auto &s=line.text_utf8;
         if(s.find("'c'")!=std::string::npos&&s.find("'f'")!=std::string::npos&&s.find("'h'")!=std::string::npos)continue;
-        if(birth_sheet&&(line.source_row<1||line.source_row>=22))continue;
+        if((birth_sheet||death_sheet)&&(line.source_row<1||line.source_row>=22))continue;
+        if(sil_items&&(line.source_row<1||s.find("(press any key)")!=std::string::npos||s.find(reinterpret_cast<const char*>(u8"(何かキーを押してください)"))!=std::string::npos))continue;
         if(sil_sheet&&line.source_row>=23)continue;
         const auto color_at=[&](size_t at){
             for(const auto &span:line.color_spans)if(int(at)>=span.begin&&int(at)<span.begin+span.len)return int(span.color&15);
@@ -2060,7 +2102,7 @@ inline bool modern_character_sheet_content(const GameFrame &frame,ModernWindow &
         return std::pair<int,int>{bytes+columns-widths,columns};
     };
     // (1) は変愚の表（display-util.cpp）の桁に合わせる置き直しなので、Sil-Q の人物表（files.c の display_player。桁は原作が直に決める）には当てない。
-    if(w.language=="ja"&&!sil_sheet) {
+    if(w.language=="ja"&&!sil_sheet&&!sil_items&&!(death_sheet&&profile=="sil")) {
         /*
          * (1) 1 行の欄（display_player_one_line）。表は display-util.cpp の disp_player_lines の
          * 桁・長さ（len が負なら見出しの直後、正なら col+len で右へそろえる）。
@@ -2441,6 +2483,50 @@ inline bool modern_ascii_art_content(const GameFrame &frame,ModernWindow &w) {
     for(const auto &line:frame.menu_term_lines)texts.push_back(line.text_utf8);
     return ascii_art_screen(texts)&&modern_term_row_screen(frame,w);
 }
+/*
+ * 死んだ後の装備・持ち物・家のページ（変愚・短愚・幻想蛮怒・TOband の show_info。2026-12-14）。原作は一覧を描いた後、
+ * 0 行目に「装備していたアイテム: -続く-」（You are using: -more-）を出してキーを待つ。0 行目が「-続く-」で終わるので
+ * メッセージの窓と見なされ、0 行目だけが残って一覧が消えていた。見出しを題にし、1 行目からを原作の桁どおりに置く。
+ * 返り値は題（当たらなければ空）。
+ */
+inline std::string modern_death_items_page(const GameFrame &frame,ModernWindow &w) {
+    if(!frame.game_over)return {};
+    const TermMirrorLine *head=nullptr;
+    for(const auto &line:frame.menu_term_lines)if(line.source_row==0){head=&line;break;}
+    if(!head)return {};
+    auto title=modern_trim(head->text_utf8);
+    bool known=false;
+    for(const char *name:{reinterpret_cast<const char*>(u8"装備していたアイテム:"),reinterpret_cast<const char*>(u8"持っていたアイテム:"),
+        reinterpret_cast<const char*>(u8"我が家に置いてあったアイテム"),"You are using:","You are carrying:","Your home contains"})if(title.starts_with(name))known=true;
+    if(!known)return {};
+    for(const auto *marker:{"-more-",reinterpret_cast<const char*>(u8"-続く-")})if(title.ends_with(marker))title.resize(title.size()-std::char_traits<char>::length(marker));
+    title=modern_trim(title);if(title.ends_with(':'))title.pop_back();title=modern_trim(title);
+    std::vector<ModernBlock> grid;
+    for(const auto &line:frame.menu_term_lines) {
+        if(line.source_row<1)continue;
+        const auto &s=line.text_utf8;
+        const auto color_at=[&](size_t at){
+            for(const auto &span:line.color_spans)if(int(at)>=span.begin&&int(at)<span.begin+span.len)return int(span.color&15);
+            return int(line.color&15);
+        };
+        ModernBlock block;block.kind="term_row";block.title=std::to_string(line.source_row);
+        for(size_t at=0;at<s.size()&&block.cells.size()<128;) {
+            if(s[at]==' '){++at;continue;}
+            const int color=color_at(at);size_t end=at;
+            while(end<s.size()&&s[end]!=' '&&color_at(end)==color) {
+                const unsigned char c=s[end];end+=c<0x80?1:((c&0xe0)==0xc0?2:((c&0xf0)==0xe0?3:4));
+            }
+            end=std::min(end,s.size());
+            block.cells.push_back({std::to_string(modern_byte_column(s,at))+","+std::to_string(color),s.substr(at,end-at),false});
+            at=end;
+        }
+        if(!block.cells.empty())grid.push_back(std::move(block));
+    }
+    if(grid.empty())return {};
+    w.content=std::move(grid);
+    return title;
+}
+
 inline void interpret_modern_content_general(const GameFrame &frame,ModernWindow &w,const std::string &profile) {
     const ModernColumnScope column_scope(profile);
     if(w.stage.empty())return;
@@ -2466,6 +2552,10 @@ inline void interpret_modern_content_general(const GameFrame &frame,ModernWindow
             return;
         }
         w.message_only=true;w.content_type="message";w.stage="detail";w.continue_key=' ';
+        if(auto items=modern_death_items_page(frame,w);!items.empty()) {
+            w.title=std::move(items);w.content_type="character";w.body.clear();w.input.clear();w.rows.clear();w.cursor=-1;
+            return;
+        }
         w.body=modern_message(frame);w.input.clear();w.rows.clear();w.cursor=-1;
         ModernBlock block;block.kind="paragraph";block.cells.push_back({"",w.body,false});w.content.push_back(std::move(block));
         w.title=w.language=="ja"?reinterpret_cast<const char*>(u8"メッセージ"):"Message";

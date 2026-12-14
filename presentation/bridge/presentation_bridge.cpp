@@ -43,6 +43,7 @@
 #include "system/system-variables.h"
 #include "frame/sdl_ui_options.h"
 #include "frame/message_more.h"
+#include "frame/death_screen_dump.h"
 #include "term/sdl_sub_window_terms.h"
 #include "game-option/input-options.h"
 #include "game-option/runtime-arguments.h"
@@ -4902,6 +4903,8 @@ GameFrame Bridge::capture(PlayerType *player)
     // K-20: 「コアがカーソルを持っているか」は画面上の `》` で見る（グローバル use_menu ではない）。
     fill_menu_choices(frame);
     fill_row0_prompts(frame);
+    // 死んだ直後の「画面を保存しますか？」は地図の上の小さな問いにする（frame/death_screen_dump.h）。新しい UI の窓は組まない。
+    const bool death_screen_dump = presentation::present_death_screen_dump(frame);
     // inkey_flag is true only while the core requests the next turn command.
     // Shopping, nested menus, messages and text input must keep their own input.
     frame.awaiting_command=modern_store_enabled() && inkey_flag && !frame.menu_open
@@ -4912,7 +4915,7 @@ GameFrame Bridge::capture(PlayerType *player)
             if(!keymap_actions_map.at(mode).at(key))frame.command_menu_keys+=static_cast<char>(key);
     }
     if(native_targeting().active())apply_native_targeting_frame(frame);
-    else capture_modern_store(frame, player);
+    else if (!death_screen_dump) capture_modern_store(frame, player);
     // K-39: 枠が位置を示している画面では Term カーソル（`_`）を出さない。
     suppress_meaningless_term_cursor(frame);
     dump_menu_term_mirror(frame);

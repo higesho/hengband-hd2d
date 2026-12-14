@@ -367,6 +367,7 @@ GameFrame make_synthetic_frame()
     }
     f.prompt.footer_utf8 = "Ⓑ/ESC:いいえ";
     f.prompt.lightweight = true;
+    f.prompt.capture_screen = true;
     f.prompt.line_index = 0; // 既定は -1
 
     // ---- numeric -------------------------------------------------------------
@@ -540,7 +541,7 @@ const std::vector<std::string> &expected_paths()
         "menu_core_cursors[].line_index", "menu_core_cursors[].span_begin", "menu_core_cursors[].span_len",
         "menu_core_cursors[].key_begin", "menu_core_cursors[].key_len", "menu_core_cursors[].key",
         "prompt.text_utf8", "prompt.choices[].label_utf8", "prompt.choices[].key", "prompt.choices[].begin",
-        "prompt.choices[].len", "prompt.footer_utf8", "prompt.lightweight", "prompt.line_index",
+        "prompt.choices[].len", "prompt.footer_utf8", "prompt.lightweight", "prompt.capture_screen", "prompt.line_index",
         "numeric.active", "numeric.prompt_utf8", "numeric.min", "numeric.max", "numeric.value",
         "numeric.digits", "numeric.text_len", "numeric.line_index", "numeric.value_begin", "numeric.value_len",
         "teleport_fx.charge", "teleport_fx.burst",

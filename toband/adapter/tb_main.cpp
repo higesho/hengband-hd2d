@@ -65,6 +65,7 @@ extern "C" int tb_native_store_item(int,native_store_item *);
 
 #include "bridge/input_event_adapter.h"
 #include "frame/frame_codec.h"
+#include "frame/death_screen_dump.h"
 #include "bridge/native_targeting_runtime.h"
 #include "frame/protocol_messages.h"
 #include "frame/protocol_transport.h"
@@ -654,6 +655,8 @@ void host_present()
     remember_slot_once();
 
     GameFrame frame = tb::capture_frame(++g_frame_id);
+    // 死んだ直後の「画面を保存しますか？」は地図の上の小さな問いにする（frame/death_screen_dump.h。新しい UI の窓は軽い問いを組まない）。
+    (void)presentation::present_death_screen_dump(frame);
     native_store_info store_info{};
     int (*read_store_item)(int,native_store_item *)=nullptr;
     if(tb_native_store_info(&store_info))read_store_item=tb_native_store_item;

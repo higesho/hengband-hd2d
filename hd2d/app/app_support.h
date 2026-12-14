@@ -62,6 +62,21 @@ bool save_framebuffer_bmp(const std::string &path, int width, int height);
  */
 bool save_rgba_png(const std::string &path, const unsigned char *rgba_bottom_up, int width, int height);
 
+/*!
+ * @brief 死んだ直後の「画面を保存しますか？」（`prompt.capture_screen`）への「はい」を「いいえ」に替える。
+ * @details 「はい」は画面側が 3D の画面を PNG で保存する合図にし、コアへは「いいえ」を送って原作の字の書き出しを走らせない
+ * （`presentation/frame/death_screen_dump.h`。決めたこと 2026-12-14「3D の画像だけ」）。コアへ送る直前の 1 か所で呼ぶ。
+ * @return 替えたら true（呼び手はこのフレームの 3D の画面を `save_death_screenshot` で保存する）。
+ */
+bool divert_death_screen_dump(const GameFrame &frame, presentation::InputEventsMessage &input);
+
+/*!
+ * @brief いまのフレームバッファ（3D の画面を描き終え、UI を重ねる前）の 3D の画面の範囲（GL の座標。左下が原点）を PNG で保存する。
+ * @details 保存先は `HENGBAND_DATA_ROOT`（無ければ Android は外部の保存先、ほかは実行ファイルの場所）の `screenshots/`。
+ * 名前は `death-年月日-時分秒.png`。
+ */
+bool save_death_screenshot(int x, int y, int width, int height);
+
 /*! @brief 町の「入口のマス」を立てた面（プレハブの門を数えるのに使う）。 */
 std::vector<std::uint8_t> town_entrance_mask(const GameFrame &frame, const PrefabLibrary &library);
 
