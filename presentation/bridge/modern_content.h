@@ -1,6 +1,7 @@
 #pragma once
 #include "frame/game_frame.h"
 #include "frame/message_more.h"
+#include "frame/ascii_art.h"
 #include <algorithm>
 #include <cctype>
 #include <climits>
@@ -2386,7 +2387,61 @@ inline bool modern_message_history(const GameFrame &frame,ModernWindow &w,const 
     w.prev_key=older;w.next_key=newer;w.previous=older!=0;w.next=newer!=0;
     return true;
 }
-inline void interpret_modern_content(const GameFrame &frame,ModernWindow &w,const std::string &profile="generic") {
+/*!
+ * @brief 画面の行を、原作の行を桁どおりに運ぶ区画（`term_row`）にする（字で描いた絵の画面・字だけの墓）。
+ * @details 2026-12-14（気づいたこと「死亡時の墓のアスキーアートが崩れる」）。判定は `frame/ascii_art.h`。
+ * 以前は一般の文書として組み直していたので、行の頭の空白が詰まり、語がセルへ割れ、記号だけの行（`----------`）が
+ * 飾りの線として捨てられ、両端が `|` の行の `|` が空白になって、墓の形が崩れていた。`-more-` が残っている間は
+ * 本文がメッセージだけになり、墓そのものが隠れていた。
+ * 区画の形は性能の表（`modern_character_sheet_content`）と同じ（label は "桁,色"、title は Term の行番号）。
+ * 語の切れ目は空白と色の変わり目。入力の行（数値・問い・文字の入力）は本文に入れない（窓の入力欄に出る）。
+ * 窓の段（detail・cursor・text）と継続のキーは変えない。全コア共通の変換なので、当たるのはこの判定の絵だけ。
+ */
+inline bool modern_term_row_screen(const GameFrame &frame,ModernWindow &w) {
+    if(w.kind!="dialog"||frame.menu_term_lines.empty())return false;
+    std::vector<ModernBlock> grid;std::string body;
+    for(size_t i=0;i<frame.menu_term_lines.size();++i) {
+        const auto &line=frame.menu_term_lines[i];
+        const bool is_input=(frame.numeric.active&&int(i)==frame.numeric.line_index)
+            ||(!frame.prompt.choices.empty()&&int(i)==frame.prompt.line_index)
+            ||(frame.text_input_active&&!message_more_pending(frame)&&int(i)==frame.menu_term_curs_row);
+        if(is_input)continue;
+        const auto &s=line.text_utf8;
+        body+=s;body+='\n';
+        const auto color_at=[&](size_t at){
+            for(const auto &span:line.color_spans)if(int(at)>=span.begin&&int(at)<span.begin+span.len)return int(span.color&15);
+            return int(line.color&15);
+        };
+        ModernBlock block;block.kind="term_row";block.title=std::to_string(line.source_row);
+        for(size_t at=0;at<s.size()&&block.cells.size()<128;) {
+            if(s[at]==' '){++at;continue;}
+            const int color=color_at(at);size_t end=at;
+            while(end<s.size()&&s[end]!=' '&&color_at(end)==color) {
+                const unsigned char c=s[end];end+=c<0x80?1:((c&0xe0)==0xc0?2:((c&0xf0)==0xe0?3:4));
+            }
+            end=std::min(end,s.size());
+            // 語の頭の桁。`modern_byte_column` は全角の字の直後の位置を 1 桁手前に数える（全角の字の中ほどの桁も同じバイトに
+            // 当たるので、いちばん小さい桁を返す）。色の変わり目で全角の直後から始まる語がずれないよう、同じバイトに当たる
+            // いちばん大きい桁（＝その字の本当の桁）を使う。
+            const int column=modern_byte_column(s,at+1)-1;
+            block.cells.push_back({std::to_string(column)+","+std::to_string(color),s.substr(at,end-at),false});
+            at=end;
+        }
+        if(!block.cells.empty())grid.push_back(std::move(block));
+    }
+    if(grid.empty())return false;
+    // body は本文の字の写し（画面側は `-続く-` の印をここで探す）。原作の行をそのままつなぐ。
+    w.content=std::move(grid);w.content_type="ascii_art";w.message_only=false;w.body=std::move(body);
+    return true;
+}
+//! 字の絵の画面（`frame/ascii_art.h` の判定に当たる画面）なら `modern_term_row_screen` で桁どおりに運ぶ。
+inline bool modern_ascii_art_content(const GameFrame &frame,ModernWindow &w) {
+    if(w.kind!="dialog"||frame.menu_term_lines.empty())return false;
+    std::vector<std::string> texts;texts.reserve(frame.menu_term_lines.size());
+    for(const auto &line:frame.menu_term_lines)texts.push_back(line.text_utf8);
+    return ascii_art_screen(texts)&&modern_term_row_screen(frame,w);
+}
+inline void interpret_modern_content_general(const GameFrame &frame,ModernWindow &w,const std::string &profile) {
     const ModernColumnScope column_scope(profile);
     if(w.stage.empty())return;
     w.content.clear();w.actions.clear();w.cursor_target.clear();w.content_type="document";
@@ -2718,5 +2773,18 @@ inline void interpret_modern_content(const GameFrame &frame,ModernWindow &w,cons
     }
     // Source-coordinate fields are obsolete in the semantic document.
     w.cursor_span_begin=-1;w.cursor_span_len=0;
+}
+/*!
+ * @brief 窓の本文を組む（全コアのアダプタが通る入口）。
+ * @details 字で描いた絵（死亡時の墓など。`frame/ascii_art.h`）の画面は、いつもの組み立て（題・選択肢・操作・段階・継続のキー）を
+ * そのまま通したあと、本文だけを原作の行を桁どおりに運ぶ区画に差し替える（2026-12-14）。いつもの組み立ては本文を文書として
+ * 組み直す（行の頭を詰める・語をセルに割る・記号だけの行を捨てる）ので墓が崩れ、`-more-` の間は本文がメッセージだけになって
+ * 墓が隠れていた。本文の外は直す前と同じになる。
+ */
+inline void interpret_modern_content(const GameFrame &frame,ModernWindow &w,const std::string &profile="generic") {
+    interpret_modern_content_general(frame,w,profile);
+    if(w.stage.empty()||modern_document_info(frame).active)return;
+    const ModernColumnScope column_scope(profile);
+    (void)modern_ascii_art_content(frame,w);
 }
 }

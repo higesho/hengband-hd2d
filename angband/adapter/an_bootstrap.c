@@ -1534,6 +1534,11 @@ void an_gopt_install_handlers(void)
     event_add_handler(EVENT_ENTER_BIRTH, an_gopt_on_enter_birth, NULL);
 }
 
+int an_player_dead(void)
+{
+    return (player && player->is_dead) ? 1 : 0;
+}
+
 /* フレームごとに呼ぶ（an_main.cpp の build_frame）。コアのスレッドで動く。 */
 void an_sync_global_options(void)
 {

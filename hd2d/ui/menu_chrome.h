@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "frame/game_frame.h"
+#include "frame/ascii_art.h"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -8,7 +9,10 @@ namespace hd2d {
 // so the core's selection spans, text editing and hit testing still agree.
 inline void erase_old_menu_chrome(std::vector<std::string> &lines,const std::vector<MenuChoice> &cursors) {
     bool box=false;
+    // 字で描いた絵（死亡時の墓。RogueClone2 の上の縁 `----------`・両端の `|`）は飾りの線ではない（2026-12-14）。
+    const bool art=presentation::ascii_art_screen(lines);
     for(auto &line:lines) {
+        if(art)break;
         const bool rule=line.find_first_not_of(" +-=/|\t")==std::string::npos;
         for(size_t i=0;i<line.size();) {
             if(line[i]!='-'&&line[i]!='='){++i;continue;}

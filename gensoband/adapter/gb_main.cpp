@@ -674,6 +674,16 @@ void host_present()
     const auto items=g_native_menu.enabled()?presentation::read_native_item_rows(gb_native_describe_item,
         [](const char *s){return gb::sjis_to_utf8(s);},gb_tile_for_row):std::vector<presentation::NativeItemRow>{};
     g_native_menu.capture(frame,{},items);
+    /*
+     * 死亡時の墓（files.c の print_tomb）。幻想蛮怒は墓石の絵を原作が消している（`///mod140118 墓石削除`）ので字だけが残り、
+     * 字の絵の判定（presentation/frame/ascii_art.h）に当たらない。そのため一般の文書として組まれ、桁 11 から幅 31 の中央に
+     * 1 行ずつ置かれた字（職業・レベル・経験値・所持金・死因）が 1 行につながっていた（2026-12-14 に実際に死なせて判明）。
+     * 4 行目の「SCORE:」で見分け、原作の行を桁どおりに運ぶ（題・入力欄・段階は変えない）。
+     */
+    if(frame.game_over&&!frame.modern.stage.empty()&&std::any_of(frame.menu_term_lines.begin(),frame.menu_term_lines.end(),[](const auto &line){
+        const auto first=line.text_utf8.find_first_not_of(' ');
+        return line.source_row==4&&first!=std::string::npos&&first>=11&&line.text_utf8.compare(first,6,"SCORE:")==0;
+    }))(void)presentation::modern_term_row_screen(frame,frame.modern);
     bool birth_race_choices=frame.pre_game_menu&&frame.modern.content_type=="choice_grid"
         &&(frame.modern.title=="Choose a race"||frame.modern.title==gb::sjis_to_utf8(std::string("種族の選択")));
     if(frame.pre_game_menu&&frame.modern.content_type=="choice_grid"&&!birth_race_choices) {

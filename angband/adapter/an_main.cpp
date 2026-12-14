@@ -1295,6 +1295,16 @@ MenuActiveBox menu_active_box()
         return box;
     }
     box.valid = an_menu_active_region(&box.row, &box.col, &box.width, &box.page_rows) != 0;
+    /*
+     * 死亡後のメニュー（`ui-death.c` の `death_screen()`。`region area = { 51, 2, 0, 9 }`）は、墓の絵（`print_tomb()`。
+     * 桁 0〜50）の右に開く。箱で切ると墓が丸ごと捨てられ、新しい画面の右側が空になっていた（2026-12-14 に実際に死なせて判明）。
+     * この画面だけは箱で切らず、原作の 1 枚の画面（墓とメニュー）をそのまま送る。墓は共通の変換が字の絵として桁どおりに運ぶ
+     * （`presentation/frame/ascii_art.h`）。選択肢の位置（`fill_menu_choices()`）も同じ箱で求めるので、切らない分だけずれない。
+     */
+    if (box.valid && (box.col == 51) && (box.row == 2) && an_player_dead()) {
+        box.valid = false;
+        return box;
+    }
     if (!box.valid) {
         // AH-24: A1/A2（`struct menu`）が無い「生テキストの画面」
         // （`textui_textblock_show()`。設計 §4 A7）は、記録した先頭行の写しが

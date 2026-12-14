@@ -83,6 +83,7 @@
 #include "app/checks/message_history_checks.h"
 #include "app/checks/panel_font_sync_checks.h"
 #include "app/checks/targeting_checks.h"
+#include "app/checks/tomb_art_checks.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -129,6 +130,7 @@ int run_ui_check(const AppOptions &options)
     if(const auto *output=std::getenv("HD2D_ENGLISH_DETAILS_PREVIEW"))return render_english_details_preview(options,output);
     if(const auto *output=std::getenv("HD2D_PANEL_SKIN_PREVIEW"))return render_panel_skin_preview(options,output);
     if(const auto *output=std::getenv("HD2D_MENU_SKIN_PREVIEW"))return render_modern_skin_preview(options,output);
+    if(const auto *output=std::getenv("HD2D_TOMB_ART_CHECK"))return run_tomb_art_checks(options,output); // 死亡時の墓の字の絵（tools/gate/tomb_art_fixture.py）
     if (std::getenv("HD2D_COMMAND_TABS_CHECK") != nullptr) return run_command_tabs_checks();
     if (std::getenv("HD2D_TOP_MENU_CHECK") != nullptr) return run_top_menu_checks();
     if (std::getenv("HD2D_GAME_OVER_CHECK") != nullptr) return run_game_over_checks();

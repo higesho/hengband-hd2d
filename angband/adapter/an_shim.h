@@ -292,6 +292,13 @@ int an_menu_choice_at(int index, an_menu_choice_row *out);
 int an_menu_active_region(int *row, int *col, int *width, int *page_rows);
 
 /*!
+ * @brief 主人公が死んでいるか（`player->is_dead`）。死亡後のメニュー（`ui-death.c` の `death_screen()`。墓の右の桁 51）を
+ *   見分けるのに使う（2026-12-14。`an_main.cpp` の `menu_active_box()`）。
+ * @return 1（死んでいる）、0（生きている・まだ主人公が無い）
+ */
+int an_player_dead(void);
+
+/*!
  * @brief A1/A2 の記録（`an_menu_choice_count()`/`an_menu_choice_at()`/
  * `an_menu_active_region()` が読むもの）を空にする。
  * @details 「応答待ちです」で止まる不具合の見直し（2 回目の再発）で見つけた
